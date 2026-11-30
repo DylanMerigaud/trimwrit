@@ -112,6 +112,40 @@ def test_autostart_is_silent_on_an_unmarked_repo_and_on_a_resume(sb):
     assert sb.run("autostart.sh", {"cwd": str(hub), "source": "resume"}).stdout == ""
 
 
+def resume(sb, hub, rows):
+    log = sb.root / "transcript.jsonl"
+    log.write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in rows))
+    return sb.run("autostart.sh", {"cwd": str(hub), "source": "resume",
+                                   "transcript_path": str(log)})
+
+
+def test_autostart_directs_a_resumed_session_that_was_never_told(sb):
+    # 2026-11-30: a pop's first turn died on "Not logged in", `claude --resume` restarted it, the
+    # startup-only directive never reached it and it edited the main checkout through Bash.
+    hub = sb.make_hub(marker=True)
+    out = resume(sb, hub, [{"type": "assistant", "message": {"content": [
+        {"type": "text", "text": "Not logged in. Please run /login"}]}},
+        {"type": "attachment", "attachment": {"type": "deferred_tools_delta",
+                                              "addedNames": ["EnterWorktree"]}}])
+    assert "EnterWorktree" in context(out)
+
+
+@pytest.mark.parametrize("row", [
+    {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [
+        "AUTO-WORKTREE: You launched on this repo's MAIN checkout (the hub)"]}},
+    {"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "t", "name": "EnterWorktree", "input": {}}]}},
+])
+def test_autostart_is_silent_on_a_resume_already_told_or_already_isolated(sb, row):
+    hub = sb.make_hub(marker=True)
+    assert resume(sb, hub, [row]).stdout == ""
+
+
+def test_autostart_hook_is_registered_for_startup_and_resume():
+    with open(os.path.join(plugin(NAME), "hooks", "hooks.json")) as fh:
+        assert json.load(fh)["hooks"]["SessionStart"][0]["matcher"] == "startup|resume"
+
+
 def test_autostart_roster_flags_a_listed_repo_missing_its_marker(sb):
     hub = sb.make_hub(marker=False)
     roster = sb.root / "roster.txt"

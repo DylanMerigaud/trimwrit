@@ -33,10 +33,24 @@ json_field() {
 cwd="$(json_field cwd)"
 source_field="$(json_field source)"
 
-# Double safety with the hooks.json matcher: only act on brand-new sessions.
-if [ -n "$source_field" ] && [ "$source_field" != "startup" ]; then
-  exit 0
-fi
+# Double safety with the hooks.json matcher: only a new session, or a resumed one that was never
+# told. A first turn can die before the model reads the startup context (2026-11-30: "Not logged
+# in", then `claude --resume`; the session worked on the main checkout through Bash, which the
+# Edit|Write guard never sees, and its edit blocked the checkout's fast-forward). The transcript
+# is the proof: it holds the directive, or an EnterWorktree call, or the session was never told.
+# No readable transcript on a resume: silent, nothing is proven.
+case "$source_field" in
+  ""|startup) ;;
+  resume)
+    transcript="$(json_field transcript_path)"
+    [ -n "$transcript" ] && [ -r "$transcript" ] || exit 0
+    if grep -q -e 'AUTO-WORKTREE: You launched' \
+        -e '"name":[[:space:]]*"EnterWorktree"' "$transcript" 2>/dev/null; then
+      exit 0
+    fi
+    ;;
+  *) exit 0 ;;
+esac
 
 [ -n "$cwd" ] || cwd="${PWD:-.}"
 cd "$cwd" 2>/dev/null || exit 0

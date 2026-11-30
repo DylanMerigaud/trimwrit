@@ -1,5 +1,13 @@
 # Changelog
 
+## worktree-kit 0.2.2, 2026-11-30
+
+- **A resumed session that was never told is told.** The isolation directive fired on a new
+  session only. A session whose first turn failed on login and was restarted with `--resume`
+  never read it, edited the main checkout through Bash (the guard covers Edit and Write) and
+  blocked that checkout's fast-forward. On a resume the directive now fires when the transcript
+  holds neither the directive nor an `EnterWorktree` call.
+
 ## 0.16.8, 2026-11-28
 
 - **What git ignores in a bank is not one of its inputs.** `bank.input_files` (so `bank_sha` and
