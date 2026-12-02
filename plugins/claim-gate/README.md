@@ -15,6 +15,14 @@ the claim and what receipt its kind accepts; when an earlier turn of the session
 (the test run behind "the 39 tests pass"), the reason names that command to run again now. The
 model either runs it or rewords the claim with a past marker ("earlier", "tout a l'heure").
 
+A doubt is checked too: when the last typed user message doubts a statement ("t'es sur?", "sur
+de chez sur", "c sur que", "rien ne le dit?", "are you sure", "sure?", "how do you know", quoted
+lines and code spans ignored), the turn must read something before it ends (Bash, Read, Grep,
+Glob, WebSearch, WebFetch, an MCP read, a subagent or a workflow). An answer re-asserted from
+memory is blocked with a reason that asks to check the source and correct the statement; an
+answer that says plainly it could not check ("not verified", "pas pu verifier") passes. "tu es sur
+la page" is no doubt: "sur" must end the clause or open what is doubted.
+
 Not a claim: a negation, a future, a question, a condition, a third party's act, a quoted line, a
 code span, or an item of a list whose introducing line ends on a negation governing its colon:
 the negation is the last word before ":", or is followed only by "yet"/"encore" or one

@@ -398,3 +398,93 @@ def test_the_refusal_names_the_test_command_of_an_earlier_turn(tmp_path):
 def test_the_suggested_rewording_is_not_a_claim():
     assert gate.claims_in("Les 39 tests passaient tout a l'heure.", CFG) == {}
     assert gate.claims_in("The 39 tests passed earlier.", CFG) == {}
+
+
+# The user doubts a statement: the answer reads its source in the same turn (reflect lesson
+# s:state-asserted-without-verifying, growth-cockpit, 47 corrections; verbatims below).
+DOUBTS = [
+    "texas claude coute deja plus due a la taxe t'es sur?",
+    "sur de chez sur pour tout les erreur? c'est des experts de la littugie et du latin/grec...",
+    "une deuxieme perosnne prend le service t'es sur? rien ne le dit? pour moi c'est la cource qui a ete annulé et payé",
+    "sure? i think that it could benefit for aligned content and not flag warmup... check other real providers, like lemlist...",
+    "jai jamais envoyé c sur que c toi.",
+    "t'es sur sur les horaires des avions etc? et que le suivi fonctionne?",
+    "for « Toi qui est dit » => t'es sur? c'est pas une interpretation de la traduction?",
+    "are you sure about the price?",
+]
+NOT_DOUBTS = [
+    "ship it",
+    "tu es sur la page des settings, clique en haut",
+    "pour etre sur, lance les tests",
+    "fais le, je suis sur que ca marche",
+    "the `t'es sur?` string is a test fixture",
+]
+
+
+def doubt_transcript(tmp_path, user_text, final_text, tools=()):
+    out = [{"type": "user", "message": {"content": user_text}}]
+    for i, (name, inp) in enumerate(tools):
+        out.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "d%d" % i, "name": name, "input": inp}]}})
+        out.append({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "d%d" % i, "content": "ok"}]}})
+    out.append({"type": "assistant", "message": {"content": [{"type": "text", "text": final_text}]}})
+    path = tmp_path / "doubt.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in out), encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.parametrize("text", DOUBTS)
+def test_doubt_markers_are_found(text):
+    assert gate.doubt_in(text)
+
+
+@pytest.mark.parametrize("text", NOT_DOUBTS)
+def test_plain_messages_carry_no_doubt(text):
+    assert gate.doubt_in(text) == ""
+
+
+def test_the_texas_verbatim_answered_from_memory_is_blocked(tmp_path):
+    path = doubt_transcript(tmp_path, DOUBTS[0],
+                            "Oui, Claude coute pareil au Texas, aucune taxe ne s'applique.")
+    r = run_py(NAME, SCRIPT, stop(path, "doubt-1"), tmp_path)
+    assert "doubts a statement" in blocked(r)
+    got = rows(os.path.join(str(tmp_path), "door-refusals.jsonl"))
+    assert [(x["door"], x["reason_class"]) for x in got] == \
+        [("stop_claim_gate", "doubt_answered_unread")]
+
+
+def passes(r):
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip() == ""
+
+
+@pytest.mark.parametrize("tool", [
+    ("WebSearch", {"query": "Texas sales tax on SaaS subscriptions"}),
+    ("Bash", {"command": "python3 scripts/tax_watch.py show"}),
+    ("Read", {"file_path": "/tmp/x.md"}),
+    ("mcp__arc-quiet__take_snapshot", {}),
+    ("Agent", {"prompt": "check the tax"}),
+])
+def test_the_same_answer_after_a_read_passes(tmp_path, tool):
+    path = doubt_transcript(tmp_path, DOUBTS[0], "Tu as raison: 8.25 pourcent de taxe au Texas.",
+                            tools=[tool])
+    r = run_py(NAME, SCRIPT, stop(path, "doubt-2"), tmp_path)
+    assert passes(r)
+
+
+def test_an_answer_that_says_it_could_not_check_passes(tmp_path):
+    path = doubt_transcript(tmp_path, DOUBTS[2],
+                            "Je n'ai pas pu verifier: aucune source lisible ne le dit.")
+    assert passes(run_py(NAME, SCRIPT, stop(path, "doubt-3"), tmp_path))
+
+
+def test_no_doubt_no_read_no_claim_passes(tmp_path):
+    path = doubt_transcript(tmp_path, NOT_DOUBTS[1], "Ok, je clique en haut.")
+    assert passes(run_py(NAME, SCRIPT, stop(path, "doubt-4"), tmp_path))
+
+
+def test_check_reports_the_unread_doubt(tmp_path, capsys):
+    path = doubt_transcript(tmp_path, DOUBTS[4], "Oui c'est moi qui l'ai envoye.")
+    gate.check(path)
+    assert "doubt" in capsys.readouterr().out

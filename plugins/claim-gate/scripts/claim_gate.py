@@ -306,6 +306,67 @@ def unproven(claims, calls, cfg=None):
     return out
 
 
+# The user doubts a statement ("t'es sur?", "are you sure?", "c sur que", "rien ne le dit?"): the
+# answer is checked against its source in the same turn, never re-asserted from memory. 47
+# corrections tagged s:state-asserted-without-verifying (growth-cockpit reflect, 2026-12-02), the
+# newest: "texas claude coute deja plus due a la taxe t'es sur?". "tu es sur la page" is no doubt:
+# "sur" must end the clause or open what is doubted (que, de, sur, pour, pour le).
+SURE = r"s[uû]r(?:e|s|es)?"
+DOUBT_RE = re.compile(
+    r"\bt(?:['\u2019 ]?|u\s+)es\s+" + SURE + r"(?=\s*[?!.,;)]|\s*$|\s+(?:que|qu['\u2019]|de\b|des\b|du\b|sur\b|pour\b|et\b|\?))"
+    r"|\b" + SURE + r"\s+de\s+chez\s+" + SURE + r"\b"
+    r"|\bc(?:['\u2019]est)?\s+" + SURE + r"\s+que\b"
+    r"|\bvous\s+[eê]tes\s+" + SURE + r"\s*\?"
+    r"|\brien\s+ne\s+le\s+dit\b"
+    r"|\b(?:are\s+)?you\s+sure\b|\bsure\s*\?|\bcertain\s*\?|\bhow\s+do\s+you\s+know\b"
+    r"|\bsource\s*\?",
+    re.I | re.M)
+# The answer may say plainly that it could not check: that is no re-assertion.
+UNCHECKED_RE = re.compile(
+    r"\bnot\s+(?:been\s+)?(?:checked|verified)\b|\bunverified\b|\bcould(?:n't|\s+not)\s+(?:check|verify)\b"
+    r"|\bpas\s+(?:pu\s+)?v[ée]rifi|\bnon\s+v[ée]rifi|\bimpossible\s+de\s+v[ée]rifier\b"
+    r"|\bsans\s+source\b|\bno\s+source\b", re.I)
+
+
+def last_user_text(rows):
+    """The text of the last typed user message, quoted lines removed (a pasted mail is no doubt)."""
+    for r in reversed(rows):
+        if _is_typed_user(r):
+            return QUOTE_LINE_RE.sub(" ", _text_of((r.get("message") or {}).get("content")))
+    return ""
+
+
+def doubt_in(user_text):
+    """The doubt the user's message carries, or "" (a doubt marker inside a code span is none)."""
+    m = DOUBT_RE.search(CODE_RE.sub(" ", user_text or ""))
+    if not m:
+        return ""
+    lo = max(0, m.start() - 80)
+    return " ".join(user_text[lo:m.end() + 20].split())[:160]
+
+
+def doubt_unchecked(user_text, calls, final_text):
+    """The doubt the turn answered without reading anything: "" when no doubt, a read ran, or the
+    answer says it could not check."""
+    doubt = doubt_in(user_text)
+    if not doubt:
+        return ""
+    names = {n for n, _ in calls}
+    if names & (VERIFY_TOOLS | ANY_PROOF_TOOLS) or any(n.startswith("mcp__") for n in names):
+        return ""
+    if UNCHECKED_RE.search(final_text or ""):
+        return ""
+    return doubt
+
+
+DOUBT_REASON = ("The user doubts a statement (\"{}\") and this turn read nothing before answering. "
+                "Check it now against its source (a Read, Grep or Bash of the ledger, store, doc or "
+                "receipt; a WebSearch or WebFetch for a price, a tax, a rule, a schedule) and answer "
+                "from what the output says, correcting the earlier statement if it was wrong; a "
+                "re-assertion from memory is the failure this gate refuses. If no source can be read, "
+                "say plainly that it is not verified and why. (claim-gate)")
+
+
 def claims_without_receipt(text, cfg=None):
     """The door ledger's replay: would this text still claim something (receipts unknown)."""
     return bool(claims_in(text, cfg))
@@ -398,12 +459,22 @@ def on_stop():
     patterns(cfg)  # a bad extra is a loud crash even on a turn that claims nothing
     path = payload.get("transcript_path") or ""
     final = transcript.final_text(payload)
+    rows = read_rows(path)
+    calls = turn_calls(rows)
+    doubt = doubt_unchecked(last_user_text(rows), calls, final)
+    if doubt:
+        key = "doubt: " + doubt[:60]
+        if not trace.chain_should_block(HOOK, payload, key):
+            print(trace.cap_message(HOOK, key))
+            return 0
+        trace.witness("stop_claim_gate", "Stop", "doubt_answered_unread", payload)
+        print(trace.stop_block(DOUBT_REASON.format(doubt), payload, final))
+        return 0
     claims = claims_in(final, cfg)
     if not claims:
         trace.chain_clear(HOOK, payload)
         return 0
-    rows = read_rows(path)
-    missing = unproven(claims, turn_calls(rows), cfg)
+    missing = unproven(claims, calls, cfg)
     if not missing:
         trace.chain_clear(HOOK, payload)
         return 0
@@ -419,7 +490,13 @@ def on_stop():
 
 def check(path):
     cfg = trace.plugin_settings({"cwd": os.getcwd()}, root=PLUGIN_ROOT)
-    missing = judge_turn(transcript.last_assistant_text(path), turn_calls(read_rows(path)), cfg)
+    rows = read_rows(path)
+    final = transcript.last_assistant_text(path)
+    doubt = doubt_unchecked(last_user_text(rows), turn_calls(rows), final)
+    if doubt:
+        print(json.dumps({"doubt": doubt}, ensure_ascii=False))
+        return 0
+    missing = judge_turn(final, turn_calls(rows), cfg)
     print(json.dumps(missing, ensure_ascii=False) if missing else "no unproven claim")
     return 0
 
