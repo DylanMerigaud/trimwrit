@@ -607,3 +607,45 @@ def test_a_blocked_word_inside_code_or_a_quote_is_not_a_report():
 def test_plain_jargon_extra_must_be_strings():
     with pytest.raises(Exception):
         gate.plain_words_miss(RELAPSES[0]["final_message"], dict(BARE, plain_jargon_extra="banque"))
+
+
+# ---- the same lesson after 0.3.0 (2026-12-02): a writer does not count words --------------
+# One session planning a family day from a phone, every prompt primed, was refused five times:
+# four replies of 81 to 131 words with no plain line, each a list or three paragraphs or more,
+# and one plain line refused on "RER", a train line any French reader names.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "plain_words_shape_replays.json"), encoding="utf-8") as _fh:
+    SHAPE_REPLAYS = json.load(_fh)
+
+
+def _shape(text):
+    p = gate.prose(text)
+    paras = [x for x in re.split(r"\n\s*\n", p) if x.strip()]
+    return bool(re.search(r"^[ \t]*(?:[-*+]|\d{1,2}[.)])[ \t]+", p, re.M)) or len(paras) >= 3
+
+
+def test_the_four_shape_replays_are_refused_and_hold_the_shape_the_prime_names():
+    assert len(SHAPE_REPLAYS) == 4
+    for r in SHAPE_REPLAYS:
+        assert gate.plain_words_miss(r["final_message"], BARE) == "missing"
+        assert _shape(r["final_message"])
+    text = gate.prime_text()
+    assert "holds a list" in text and "three paragraphs or more" in text
+    assert "go by the shape" in text
+
+
+def test_a_missing_line_refusal_names_the_count_and_the_shape(tmp_path):
+    path = make_transcript(tmp_path, SHAPE_REPLAYS[0]["final_message"])
+    reason = blocked(run_py(NAME, SCRIPT, stop(path, "shape"), tmp_path))
+    n = gate.word_count(SHAPE_REPLAYS[0]["final_message"])
+    assert "({} words, the line is owed from {})".format(n, gate.MIN_WORDS) in reason
+    assert "any reply with a list or three paragraphs or more carries the line" in reason
+
+
+def test_a_train_line_is_a_plain_word_and_a_house_acronym_is_not():
+    msg = SHAPE_REPLAYS[0]["final_message"] + "\n\n"
+    ok = ("En clair : il y a plusieurs crêperies près du RER à Vincennes, je vérifie moi-même "
+          "lesquelles sont ouvertes ce soir.")
+    assert gate.plain_words_miss(msg + ok, BARE) is None
+    miss = gate.plain_words_miss(msg + "En clair : le CDN ne sert plus les pages.", BARE)
+    assert miss and "an acronym (CDN)" in miss, miss

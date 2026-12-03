@@ -98,6 +98,15 @@ message whose heading or bold label reports something blocked needs a plain line
 is blocked, waiting, missing or refused. Measured on 539 long messages with a plain line that
 0.3.0 accepted: 12 refused on a house word, 4 on an unsaid block, the relapse among them.
 
+0.5.0: one session planning a family day from a phone, every prompt primed, was refused five
+times. Four replies ran 81 to 131 words with no plain line: the model does not count words while
+it writes, and a three-bullet answer of a few lines reads as short to it. On 14 days of final
+messages, 360 of the 364 replies of 80 words or more that skipped the line held a list or three
+paragraphs or more. The prime now asks for the line on that shape, which the writer sees; a line
+in a shorter reply is never refused. A missing-line refusal names the word count and the shape.
+RER, TGV, TER, SNCF, RATP, GPS and WC join the everyday list ("les crêperies près du RER" was
+refused). The four replies are replayed in `tests/gates/plain_words_shape_replays.json`.
+
 ## Install
 
 ```

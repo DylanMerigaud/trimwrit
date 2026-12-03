@@ -253,7 +253,10 @@ WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)?")
 # Words a reader knows without the tool: units of money, time zones, countries, documents.
 COMMON_CAPS = {"OK", "PDF", "US", "USA", "UK", "EU", "UE", "FR", "EN", "ES", "TVA", "TTC", "HT",
                "CEO", "CTO", "SMS", "TV", "AM", "PM", "UTC", "CST", "CET", "IA", "AI", "EUR",
-               "USD", "PS", "RIB", "SIRET", "CV", "ID", "CDI", "CDD"}
+               "USD", "PS", "RIB", "SIRET", "CV", "ID", "CDI", "CDD",
+               # 2026-12-02: "plusieurs crêperies près du RER" was refused as jargon; a train
+               # line, a rail company or a GPS is a word a French reader says aloud.
+               "RER", "TGV", "TER", "SNCF", "RATP", "GPS", "WC"}
 # 2026-11-21, lesson r:loop:bare_id_gate:jargon_not_plain_words: "Touch ID" and "pas de CDI en
 # France" were refused as acronyms in lines a French reader follows, and "le 25/11" as a path.
 # A date or a fraction (digits and slashes only) is not a path.
@@ -411,9 +414,12 @@ def plain_words_miss(text, cfg=None):
     return None
 
 
-def plain_reason(miss):
-    head = ("The final message explains at length and never says, in plain words, what it is "
-            "about." if miss == "missing" else
+def plain_reason(miss, n=None):
+    head = ("The final message explains at length ({}words, the line is owed from {}) and never "
+            "says, in plain words, what it is about. You do not count words while you write: from "
+            "now on, any reply with a list or three paragraphs or more carries the line, whatever "
+            "its length.".format("{} ".format(n) if n else "", MIN_WORDS)
+            if miss == "missing" else
             "The plain-words line of the final message is not plain: {}.".format(miss))
     return (head + " The user often does not know the tool, the setting or the mechanism you "
             "just worked in, and a correct message he cannot follow forces him to ask \"what "
@@ -436,14 +442,22 @@ def plain_reason(miss):
 PRIME_EVENTS = ("UserPromptSubmit", "SessionStart")
 
 
+# 2026-12-02, the same lesson after 0.3.0: one session (a family day planned from a phone) was
+# refused five times, every prompt primed. Four replies ran 81 to 131 words with no line: a
+# writer does not count words, and "past 80" read as "long" let a three-bullet answer through.
+# The shape is what the writer sees: on 14 days of final messages, 360 of the 364 replies of 80
+# words or more that skipped the line held a list or three paragraphs or more. So the prime asks
+# the line on that shape; a line in a shorter reply is never refused.
 def prime_text():
-    return ("Before you send the reply that ends this turn: if it runs past {} words, however "
-            "short the question was, it carries ONE line headed \"En clair :\" (French reply) or "
-            "\"In plain words:\" (English), about {} words, never over {}, followed by a blank "
-            "line: what it is, what it changes for the user, what they have to do. No code, file, "
-            "command, acronym, id or word naming the machine's parts (harness, fixer, bank); when "
-            "the message reports something blocked, that line says what is blocked and why. "
-            "Or answer in under {} words and skip the line. "
+    return ("Before you send the reply that ends this turn: if it holds a list, or three "
+            "paragraphs or more, or runs past {} words (you do not count words while you write, "
+            "so go by the shape: a three-bullet answer of a few lines is already past it), it "
+            "carries ONE line headed \"En clair :\" (French reply) or \"In plain words:\" "
+            "(English), first, about {} words, never over {}, followed by a blank line: what it "
+            "is, what it changes for the user, what they have to do. No code, file, command, "
+            "acronym, id or word naming the machine's parts (harness, fixer, bank); when the "
+            "message reports something blocked, that line says what is blocked and why. "
+            "Or answer in two short paragraphs, no list, under {} words, and skip the line. "
             "(bare-id-gate)".format(MIN_WORDS, PLAIN_TARGET_WORDS, PLAIN_MAX_WORDS,
                                      SHORT_TARGET_WORDS))
 
@@ -479,7 +493,7 @@ def on_stop():
         reasons.append(reason_text(found, cfg))
     if miss:
         details.append("plain words: " + miss)
-        reasons.append(plain_reason(miss))
+        reasons.append(plain_reason(miss, word_count(final)))
     detail = "; ".join(details)
     if not trace.chain_should_block(HOOK, payload, detail):
         print(trace.cap_message(HOOK, detail))

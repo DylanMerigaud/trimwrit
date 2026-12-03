@@ -1,5 +1,14 @@
 # Changelog
 
+## bare-id-gate 0.5.0, 2026-12-03
+
+- **The plain line is asked on the shape the writer sees, not on a word count.** One session,
+  every prompt primed, was refused five times: four replies of 81 to 131 words with no plain
+  line, each a list or three paragraphs or more. On 14 days of final messages, 360 of the 364
+  long replies that skipped the line had that shape. The prime now asks for the line on a list or
+  three paragraphs; the missing-line refusal names the count and the shape. RER, TGV, TER, SNCF,
+  RATP, GPS and WC are everyday words in a plain line.
+
 ## worktree-kit 0.2.2, 2026-11-30
 
 - **A resumed session that was never told is told.** The isolation directive fired on a new
