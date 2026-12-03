@@ -466,7 +466,13 @@ def _grade_wrapper(fields, nl, checks=None):
             '    """The standard runner copies what grade returns into the row: the verdict of',
             "    the bank's own grade, then the row fields score() reads, which the old main()",
             '    wrote (carried over by trimwrit.bank_migrate)."""',
-            "    return bank.Graded({}(case, got), {{{}}})".format(GRADE_WRAP, ", ".join(pairs))]
+            "    return bank.Graded({}(case, got), {{{}}})".format(GRADE_WRAP, ", ".join(pairs)),
+            "", "", "def _case_fields(case):",
+            '    """The row fields that depend on the case alone: bank.main puts them on a row whose',
+            '    case went unanswered, so score() reads the same keys there (carried over by',
+            '    trimwrit.bank_migrate)."""',
+            "    return {{{}}}".format(", ".join(pairs)),
+            "", "", "grade.case_fields = _case_fields"]
     else:
         pairs.append("{!r}: _checks".format(checks))
         lines += [
@@ -478,7 +484,14 @@ def _grade_wrapper(fields, nl, checks=None):
             "           and isinstance(got[1], (list, tuple)))",
             "    _verdict, _checks = got if two else (got, [])",
             "    return bank.Graded({}(case, _verdict),".format(GRADE_WRAP),
-            "                       {{{}}})".format(", ".join(pairs))]
+            "                       {{{}}})".format(", ".join(pairs)),
+            "", "", "def _case_fields(case):",
+            '    """The row fields that depend on the case alone (no answer, so no failed checks):',
+            "    bank.main puts them on a row whose case went unanswered (carried over by",
+            '    trimwrit.bank_migrate)."""',
+            "    _checks = []",
+            "    return {{{}}}".format(", ".join(pairs)),
+            "", "", "grade.case_fields = _case_fields"]
     return nl.join(lines) + nl
 
 

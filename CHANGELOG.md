@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased, 2026-12-03
+
+- **A converted bank's score() lives through an unanswered case.** The codemod carried the row
+  fields score() reads through grade(), which never runs for a case whose call failed, so
+  score() raised KeyError on that row (11 banks in growth-cockpit, 2026-11-26). The generated
+  grade() now carries `grade.case_fields(case)` and bank.main puts those fields on the row of an
+  unanswered case.
+
 ## bare-id-gate 0.5.0, 2026-12-03
 
 - **The plain line is asked on the shape the writer sees, not on a word count.** One session,

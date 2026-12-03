@@ -380,6 +380,20 @@ def _grade(grade, case, got):
     return bool(res), {}, None
 
 
+def _case_fields(grade, case):
+    """The row fields a grader can give without an answer (`grade.case_fields(case)`, which the
+    bank_migrate codemod writes): an unanswered row carries them, so score() reads the same keys
+    on every row. A grader without it, or one that raises, gives none."""
+    fields = getattr(grade, "case_fields", None)
+    if fields is None:
+        return {}
+    try:
+        res = fields(case)
+    except Exception:  # noqa: BLE001
+        return {}
+    return {k: v for k, v in res.items() if k != "right"} if isinstance(res, dict) else {}
+
+
 def _right_only(grade):
     """grade as bank.probe reads it: a bool (a dict's "right")."""
     def g(case, got):
@@ -720,7 +734,8 @@ def main(run_file, argv=None, module=None, engine_impls=None):
     phase_usage = {p: _zero() for p in PHASES}
     for case in cases:
         res = main_res[case["id"]]
-        right, extras, gerr = (False, {}, None) if res["error"] else _grade(grade, case, res["got"])
+        right, extras, gerr = ((False, _case_fields(grade, case), None) if res["error"]
+                               else _grade(grade, case, res["got"]))
         usage = res["usage"]
         _add(phase_usage["main"], usage)
         if res["cached"]:

@@ -790,3 +790,23 @@ def test_a_rehearsal_meets_a_refused_call_before_the_paid_run_does(tmp_path):
     res = rehearsed(tmp_path, change_new=lambda t: t.replace(
         "def score(rows):\n", "def score(rows):\n    assert all(r['got'] is not None for r in rows)\n"))
     assert res["result"] == "miss" and res["diffs"][0].startswith("with one case unanswered"), res
+
+
+def test_a_score_reading_a_carried_field_lives_through_an_unanswered_case(tmp_path):
+    """growth-cockpit 2026-11-26 (autofix bank-migrate-codemod:score-reads-expected): 11 converted
+    runners died in score() with KeyError 'expected' on the row of one unanswered case, because
+    the carried fields rode grade(), which never runs for it. bank.main now asks
+    grade.case_fields(case) for such a row."""
+    d = fielded(tmp_path,
+                'rows.append({"id": case["id"], "expected": case["expected"], "got": got,\n'
+                '                         "right": bool(grade(case, got))})',
+                'by_kind = {r["expected"] for r in rows}\n'
+                '    right = sum(1 for r in rows if r["right"]) + 0 * len(by_kind)')
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        assert bank.load_module(str(d / "run.py")).main(["--no-probe"]) == 0
+    legacy = tmp_path / "legacy_run.py"
+    legacy.write_text((d / "run.py").read_text())
+    new = bank.migrate(str(d), label_source=LABEL)["new_text"]
+    assert "grade.case_fields = _case_fields" in new
+    res = bank.rehearse(str(d), new, str(legacy))
+    assert res["result"] == "ok", res
