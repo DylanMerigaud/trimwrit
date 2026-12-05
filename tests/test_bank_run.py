@@ -86,7 +86,7 @@ def test_the_cache_answers_the_main_phase_and_never_the_repeats(tmp_path):
     assert code == 0 and refusals == []
     assert calls(log) == 40 + 8
     cache = d / "RUNS" / bank.CACHE_FILE
-    assert len(cache.read_text().splitlines()) == 40
+    assert len(cache.read_text().splitlines()) == 40 + 8, "the repeats are kept for a resume"
     with open(str(cache), "a") as fh:
         fh.write('{"key": ["torn"\n')
     log.unlink()
@@ -784,3 +784,78 @@ def test_a_killed_run_keeps_its_answers_and_the_next_run_resumes(tmp_path):
     log.unlink()
     assert run(d, "--no-probe")[0] == 0
     assert calls(log) <= 40 - len(kept) + 8, "the resumed run answers only what the kill lost"
+
+
+# ------------------------------------------------------------------ a run that stops on its budget
+
+KEY = "def cache_key(case):\n    return [case['id'], case['input']]\n"
+SLOW = "import time\ntime.sleep(0.05)\n" + NOTE + "\n" + PARITY
+
+
+def test_a_run_past_its_budget_keeps_its_answers_and_the_next_resumes(tmp_path, monkeypatch):
+    log = tmp_path / "calls.log"
+    body = ("with open(%r, 'a') as fh:\n    fh.write(case['id'] + '\\n')\n" % str(log)) + SLOW
+    d = make_bank(tmp_path, model="claude-opus-5-5", effort="high", body=body, extra=KEY)
+    monkeypatch.setenv(bank.STEP_BUDGET_ENV, "0.6")
+    code, out, _, _ = run(d, "--jobs", "1")
+    assert code == bank.EXIT_BUDGET_CUT
+    assert json.loads(out.strip().splitlines()[-1])["budget_cut"] == "main"
+    assert not (d / "RELEASE.json").exists(), "a cut run writes no release"
+    kept = len((d / "RUNS" / bank.CACHE_FILE).read_text().splitlines())
+    assert 0 < kept < 40 and calls(log) == kept
+    monkeypatch.delenv(bank.STEP_BUDGET_ENV)
+    code, _, _, _ = run(d)
+    assert code == 0 and calls(log) == 40 + 8 + 20 + 20, "40 main (kept ones not asked again)"
+    assert release(d)["usage"]["phases"]["main"]["cached"] == kept
+
+
+def test_a_cut_in_the_probes_resumes_without_asking_the_kept_probes_again(tmp_path, monkeypatch):
+    log = tmp_path / "calls.log"
+    body = ("with open(%r, 'a') as fh:\n    fh.write(case['id'] + '\\n')\n" % str(log)) + NOTE \
+        + "\n" + PARITY
+    d = make_bank(tmp_path, model="claude-opus-5-5", effort="high", body=body, extra=KEY)
+    # the budget ends inside the probes: the main phase and the repeats are kept
+    from trimwrit import bank_run
+    real = bank_run._Budget.spend
+    seen = {"n": 0}
+
+    def spend(self, phase):
+        if phase == "probe":
+            seen["n"] += 1
+            if seen["n"] > 5:
+                with self.lock:
+                    self.hit = self.hit or phase
+                raise bank.BudgetCut(phase)
+        return real(self, phase)
+
+    monkeypatch.setenv(bank.STEP_BUDGET_ENV, "3600")
+    monkeypatch.setattr(bank_run._Budget, "spend", spend)
+    code, out, _, _ = run(d, "--jobs", "1")
+    assert code == bank.EXIT_BUDGET_CUT and "probe" in json.loads(out.strip().splitlines()[-1])["budget_cut"]
+    first = calls(log)
+    assert first == 40 + 8 + 5
+    monkeypatch.setattr(bank_run._Budget, "spend", real)
+    code, _, _, _ = run(d)
+    assert code == 0
+    assert calls(log) == first + 40 - 5 + 0, "main, repeats and 5 probes come from the cache"
+    doc = release(d)
+    assert doc["usage"]["phases"]["probe"]["calls"] == 40 - 5
+
+
+def test_the_probes_run_on_the_jobs_of_the_run(tmp_path):
+    seen = set()
+    lock = threading.Lock()
+
+    def ans(case, model=None, effort=None):
+        with lock:
+            seen.add(threading.get_ident())
+        import time
+        time.sleep(0.05)
+        return "yes" if case["input"]["x"] % 2 else "no"
+
+    cases = [{"id": "c%d" % i, "input": {"x": i}, "expected": "yes" if i % 2 else "no"}
+             for i in range(12)]
+    rows = [{"id": c["id"], "right": True} for c in cases]
+    d = bank.probe(cases, rows, ans, lambda c, g: g == c["expected"], "claude-opus-5-5",
+                   sample=12, jobs=4)
+    assert d["n"] == 12 and d["right"] == 12 and len(seen) > 1

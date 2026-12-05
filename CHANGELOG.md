@@ -2,6 +2,17 @@
 
 ## Unreleased, 2026-12-03
 
+- **A bank run keeps its repeat and probe answers, stops itself on its budget, and probes in
+  parallel.** A bank of 81 cases at 9 opus reads each timed out three times at 1200 s: the main
+  phase was cached, but the repeats (fresh) and the two downshift probes (one case after another,
+  uncached) were not, so each timeout threw away the end of the run. Now every answer of the
+  repeats and probes is appended to RUNS/cache.jsonl as it arrives (key `[tag, series, cache_key]`,
+  the series being the last release's run stamp, so a NEW release still samples afresh), the probes
+  run on the run's `jobs` (`bank.probe(..., jobs=)`), and with `BANK_STEP_BUDGET_S` set the run
+  stops starting calls past it, prints one JSON line `{"budget_cut", "kept", "seconds"}` and exits
+  `EXIT_BUDGET_CUT` (76) when it kept answers (exit 1 when it kept none). A bank with no
+  `cache_key` never cuts. Only a bank that declares `cache_key` has anything to keep.
+
 - **A converted bank's score() lives through an unanswered case.** The codemod carried the row
   fields score() reads through grade(), which never runs for a case whose call failed, so
   score() raised KeyError on that row (11 banks in growth-cockpit, 2026-11-26). The generated

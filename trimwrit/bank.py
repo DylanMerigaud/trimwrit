@@ -147,6 +147,11 @@ SLICE_KEYS = ("types", "by_type", "instances", "by_instance")
 NOT_INPUTS = (RELEASE, RUNS, "__pycache__", ".pytest_cache")
 
 
+class BudgetCut(Exception):
+    """A step's own time budget is spent (bank_run, BANK_STEP_BUDGET_S): the call is not made, the
+    answers already kept stay in RUNS/cache.jsonl, and a probe never counts it as a wrong answer."""
+
+
 class BankError(ValueError):
     """A bank file that cannot be read as written, or a release that breaks the envelope."""
 
@@ -748,19 +753,34 @@ def probe_sample(cases, sample=PROBE_SAMPLE):
     return keyed[:max(0, int(sample))]
 
 
-def _compare(cases, rows, call, grade, sample, out, tag):
+def _compare(cases, rows, call, grade, sample, out, tag, jobs=1):
     """The sampled cases asked through `call(case)` and compared with the main run's `rows`:
-    (n, right, big_right, agree, diffs). `tag` is merged into each row given to `out`."""
+    (n, right, big_right, agree, diffs). `tag` is merged into each row given to `out`. The calls
+    run on `jobs` threads (rows keep the sample's order); a BudgetCut raised by a call ends the
+    comparison and propagates, every other exception is a wrong answer."""
     big = {r["id"]: bool(r["right"]) for r in rows}
     picked = probe_sample([c for c in cases if c.get("id") in big], sample)
-    right = agree = 0
-    diffs = []
-    for case in picked:
+
+    def one(case):
         try:
             got = call(case)
-            ok = bool(grade(case, got))
+            return got, bool(grade(case, got))
+        except BudgetCut:
+            raise
         except Exception as exc:  # noqa: BLE001  (one failed call is a wrong answer, not a crash)
-            got, ok = "error: {}: {}".format(type(exc).__name__, exc), False
+            return "error: {}: {}".format(type(exc).__name__, exc), False
+
+    if int(jobs or 1) > 1 and len(picked) > 1:
+        import contextvars  # noqa: PLC0415
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+        with ThreadPoolExecutor(max_workers=int(jobs)) as pool:
+            futures = [pool.submit(contextvars.copy_context().run, one, c) for c in picked]
+            answered = [f.result() for f in futures]
+    else:
+        answered = [one(c) for c in picked]
+    right = agree = 0
+    diffs = []
+    for case, (got, ok) in zip(picked, answered):
         big_ok = big[case["id"]]
         right += ok
         if ok == big_ok:
@@ -774,7 +794,7 @@ def _compare(cases, rows, call, grade, sample, out, tag):
     return len(picked), right, big_right, agree, diffs
 
 
-def probe(cases, rows, answer, grade, model, sample=PROBE_SAMPLE, out=None):
+def probe(cases, rows, answer, grade, model, sample=PROBE_SAMPLE, out=None, jobs=1):
     """Ask the model below `model` (`smaller`) the sampled cases and compare with the main run.
 
     `rows` are the main run's rows ({"id", "right", ...}); only cases they graded are sampled, so
@@ -789,7 +809,7 @@ def probe(cases, rows, answer, grade, model, sample=PROBE_SAMPLE, out=None):
         return None
     n, right, big_right, agree, diffs = _compare(
         cases, rows, lambda case: answer(case, model=small), grade, sample, out,
-        {"model": small})
+        {"model": small}, jobs)
     return {"model": small, "big_model": model, "n": n, "right": right,
             "rate": round(right / n, 4) if n else None, "big_right": big_right,
             "big_rate": round(big_right / n, 4) if n else None, "agree": agree,
@@ -811,7 +831,8 @@ def cheaper_effort(effort):
     return EFFORT_LADDER.get(effort) if isinstance(effort, str) else None
 
 
-def probe_effort(cases, rows, answer, grade, model, effort, sample=PROBE_SAMPLE, out=None):
+def probe_effort(cases, rows, answer, grade, model, effort, sample=PROBE_SAMPLE, out=None,
+                 jobs=1):
     """Ask the SAME `model` one effort lower (`cheaper_effort`) the sampled cases, the very cases
     `probe` samples, and compare with the main run.
 
@@ -826,7 +847,7 @@ def probe_effort(cases, rows, answer, grade, model, effort, sample=PROBE_SAMPLE,
         return None
     n, right, big_right, agree, diffs = _compare(
         cases, rows, lambda case: answer(case, model=model, effort=low), grade, sample, out,
-        {"model": model, "effort": low})
+        {"model": model, "effort": low}, jobs)
     if not n:
         return None
     return {"effort": low, "big_effort": effort, "model": model, "n": n, "right": right,
@@ -1019,8 +1040,8 @@ def lay_out(root, files):
 # at the very end, after every definition, so the import cycle with bank_lint resolves
 
 from .bank_lint import declared, lint, load_module, resolve_case, self_check  # noqa: E402,F401
-from .bank_run import (ENGINES, REPEAT_SAMPLE, REPEATS, SCHEMA_STANDARD, STANDARD,  # noqa: E402,F401
-                       main, note_usage, run_local, usage_scope)
+from .bank_run import (ENGINES, EXIT_BUDGET_CUT, REPEAT_SAMPLE, REPEATS,  # noqa: E402,F401
+                       SCHEMA_STANDARD, STANDARD, STEP_BUDGET_ENV, main, note_usage, run_local, usage_scope)
 from .bank_check import (check_strict, discover, find_waivers, load_waivers,  # noqa: E402,F401
                          project_waivers)
 from .bank_migrate import migrate, parity, rehearse  # noqa: E402,F401

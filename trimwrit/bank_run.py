@@ -74,6 +74,8 @@ ENVELOPE_TOKENS = (("inputTokens", "input_tokens"), ("outputTokens", "output_tok
                    ("cacheReadInputTokens", "cache_read_tokens"),
                    ("cacheCreationInputTokens", "cache_write_tokens"))
 PHASES = ("main", "repeats", "probe")
+STEP_BUDGET_ENV = "BANK_STEP_BUDGET_S"  # seconds the caller lets the run spend before it stops itself
+EXIT_BUDGET_CUT = 76  # the run stopped on its own budget with its answers kept; run it again
 # set by `trimwrit bank check --strict` around `run.py --self-check`: bank.main takes the self
 # check path whatever argv says, and a model call (note_usage) raises
 SELF_CHECK_ENV = "TRIMWRIT_BANK_SELF_CHECK"
@@ -327,9 +329,62 @@ def _key_text(key):
     return json.dumps(key, sort_keys=True, default=repr)
 
 
+class _Budget(object):
+    """The run's own time budget (STEP_BUDGET_ENV, seconds from `t0`). `spend()` is called before
+    every model call that is not a cache hit: past the budget it raises bank.BudgetCut, so the run
+    stops starting calls, keeps what it paid for (RUNS/cache.jsonl) and exits EXIT_BUDGET_CUT.
+    Inactive (no env, or a bank with no cache_key, so nothing could be kept) it never cuts."""
+
+    def __init__(self, seconds, t0):
+        self.limit = None if not seconds else t0 + float(seconds)
+        self.hit = None    # the phase a cut happened in
+        self.fresh = 0     # fresh answers kept since the start
+        self.lock = threading.Lock()
+
+    @classmethod
+    def from_env(cls, t0, enabled):
+        raw = os.environ.get(STEP_BUDGET_ENV, "")
+        try:
+            seconds = float(raw) if enabled and raw else None
+        except ValueError:
+            seconds = None
+        return cls(seconds, t0)
+
+    def spend(self, phase):
+        if self.limit is not None and time.monotonic() > self.limit:
+            with self.lock:
+                self.hit = self.hit or phase
+            raise _bank.BudgetCut(phase)
+
+    def kept(self):
+        with self.lock:
+            self.fresh += 1
+
+
+class _PhaseCache(object):
+    """The caches of the repeats and the probes, one `_Cache` per (model, effort) and tag over the
+    same RUNS/cache.jsonl: the key is [tag, series, the bank's cache_key(case)], so a repeat or a
+    probe answer is kept as it arrives and the next pass of the same unfinished release reuses it. Created live (the canary held)."""
+
+    def __init__(self, bank_dir, key_fn, series="none"):
+        self.bank_dir, self.key_fn, self.series = bank_dir, key_fn, series
+        self.caches = {}
+        self.lock = threading.Lock()
+
+    def get(self, tag, model, effort):
+        with self.lock:
+            k = (tag, model, effort)
+            if k not in self.caches:
+                key_fn = self.key_fn
+                c = _Cache(self.bank_dir, (lambda case, t=tag: [t, self.series, key_fn(case)]), model, effort)
+                c.live = True
+                self.caches[k] = c
+            return self.caches[k]
+
+
 # ------------------------------------------------------------------ one phase
 
-def _phase(engine, cases, answer, jobs, cache=None, engine_kw=None):
+def _phase(engine, cases, answer, jobs, cache=None, engine_kw=None, budget=None, name="main"):
     """Answer `cases` through `engine`: {id: {"got", "error", "usage", "cached"}}. `cache` (a
     _Cache with a key function) is read and fed only when given (the main phase). `engine_kw`
     (the inspect engine's log_dir) is passed to the engine as keywords."""
@@ -345,9 +400,15 @@ def _phase(engine, cases, answer, jobs, cache=None, engine_kw=None):
                     if hit:
                         cached = True
                         return got
+                    if budget is not None:
+                        budget.spend(name)
                     got = answer(case)
                     cache.store(key, got)
+                    if budget is not None:
+                        budget.kept()
                     return got
+                if budget is not None:
+                    budget.spend(name)
                 return answer(case)
             finally:
                 with lock:
@@ -707,7 +768,21 @@ def main(run_file, argv=None, module=None, engine_impls=None):
     legacy_ok = prev is not None and prev.get("model") == model and (
         "effort" not in prev or prev.get("effort") == effort)
     cache = _Cache(bank_dir, key_fn if callable(key_fn) else None, model, effort, legacy_ok)
+    budget = _Budget.from_env(t0, callable(key_fn) and not partial)
+    # a repeat and a probe are fresh samples of each release: their kept answers serve only the
+    # passes that resume the SAME unfinished release (the series is the last release's run stamp)
+    series = str((prev or {}).get("run") or "none")
+    phase_cache = _PhaseCache(bank_dir, key_fn, series) if callable(key_fn) else None
     engine_kw = engine_log = None
+
+    def cut_exit(where):
+        """EXIT_BUDGET_CUT when the run kept answers before its budget ended (run it again: it
+        resumes from RUNS/cache.jsonl), else 1: a run that made no progress is a failure."""
+        cache.flush()
+        print(json.dumps({"budget_cut": where, "kept": budget.fresh,
+                          "seconds": round(time.monotonic() - t0)}, sort_keys=True))
+        return EXIT_BUDGET_CUT if budget.fresh else 1
+
     if engine_name == "inspect":
         engine_kw = {"log_dir": os.path.join(bank_dir, _bank.RUNS, INSPECT_LOGS)}
     main_res = {}
@@ -715,7 +790,7 @@ def main(run_file, argv=None, module=None, engine_impls=None):
         # the canary: one case answered alone first, so a bank that records no cost (or calls
         # another model) is refused after one call, not after a paid main phase
         canary = _bank.probe_sample(cases, 1)[0]
-        main_res = _phase(engine, [canary], answer, jobs, cache, engine_kw)
+        main_res = _phase(engine, [canary], answer, jobs, cache, engine_kw, budget)
         refused = unwaived(_cost_refusals(bank_dir, run_file, model,
                                           [(canary["id"], main_res[canary["id"]])]))
         if refused:
@@ -724,7 +799,9 @@ def main(run_file, argv=None, module=None, engine_impls=None):
         cache.go_live()
     rest = [c for c in cases if c["id"] not in main_res]
     if rest:
-        main_res.update(_phase(engine, rest, answer, jobs, cache, engine_kw))
+        main_res.update(_phase(engine, rest, answer, jobs, cache, engine_kw, budget))
+    if budget.hit:
+        return cut_exit(budget.hit)
     if engine_kw is not None:
         engine_log = getattr(sys.modules.get(getattr(engine, "__module__", None)), "LAST_LOG",
                              None)
@@ -802,7 +879,13 @@ def main(run_file, argv=None, module=None, engine_impls=None):
     rates = [round(sum(1 for c in sample if by_id[c["id"]]["right"]) / len(sample), 4)
              if sample else None]
     for _ in range(args.repeats):
-        res = _phase(engine, sample, answer, jobs, engine_kw=engine_kw)
+        if phase_cache is not None:
+            rep_cache = phase_cache.get("repeat-{}".format(_), model, effort)
+            res = _phase(engine, sample, answer, jobs, rep_cache, engine_kw, budget, "repeats")
+            if budget.hit:
+                return cut_exit(budget.hit)
+        else:
+            res = _phase(engine, sample, answer, jobs, engine_kw=engine_kw)
         ok = 0
         for case in sample:
             r = res[case["id"]]
@@ -834,24 +917,44 @@ def main(run_file, argv=None, module=None, engine_impls=None):
     if not args.no_probe:
         probe_acc = phase_usage["probe"]
 
+        probe_lock = threading.Lock()
+
         def counted(case, **kw):
+            pc = (phase_cache.get("probe", kw.get("model", model), kw.get("effort", effort))
+                  if phase_cache is not None else None)
+            if pc is not None:
+                hit, key, got = pc.lookup(case)
+                if hit:
+                    return got
+            budget.spend("probe")
             with usage_scope() as acc:
                 try:
-                    return answer(case, **kw)
+                    got = answer(case, **kw)
                 finally:
-                    _add(probe_acc, acc)
+                    with probe_lock:
+                        _add(probe_acc, acc)
+            if pc is not None:
+                pc.store(key, got)
+                budget.kept()
+            return got
 
         g = _right_only(grade)
         if _bank.smaller(model) is not None:
             probe_rows = []
-            downshift = _bank.probe(cases, rows, counted, g, model, sample=args.probe_sample,
-                                    out=probe_rows)
+            try:
+                downshift = _bank.probe(cases, rows, counted, g, model,
+                                        sample=args.probe_sample, out=probe_rows, jobs=jobs)
+            except _bank.BudgetCut:
+                return cut_exit("probe")
             _write_rows(_bank.run_path(bank_dir, stamp, _bank.PROBE_EXT), probe_rows)
             print(_bank.probe_line(downshift), file=sys.stderr)
         if _bank.cheaper_effort(effort) is not None:
             effort_rows = []
-            eff = _bank.probe_effort(cases, rows, counted, g, model, effort,
-                                     sample=args.probe_sample, out=effort_rows)
+            try:
+                eff = _bank.probe_effort(cases, rows, counted, g, model, effort,
+                                         sample=args.probe_sample, out=effort_rows, jobs=jobs)
+            except _bank.BudgetCut:
+                return cut_exit("probe-effort")
             if eff is not None:
                 downshift = downshift or {}
                 downshift["effort"] = eff
