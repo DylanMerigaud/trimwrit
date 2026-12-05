@@ -34,6 +34,13 @@ Three hooks, one script (`scripts/choice_gate.py`):
   `SubagentStop` is ignored. A crash or a timeout lets the turn end and says so; there is no
   switch, enable or disable the plugin with `claude plugin enable|disable`.
 
+## Install
+
+```
+claude plugin marketplace add DylanMerigaud/trimwrit
+claude plugin install choice-gate@trimwrit
+```
+
 Settings (`trimwrit-gates.json`, section `choice-gate`): `reason_suffix`, appended to every
 refusal.
 
