@@ -20,7 +20,7 @@ claude plugin install trimwrit@trimwrit
 Claude then reaches for the skills on its own when you push back on something it produced, and
 the `trimwrit` command is on the PATH of its Bash tool. Nothing is pip-installed.
 
-To use it as a plain CLI, clone it and run `bin/trimwrit`. Python 3.9 or newer, standard library
+To use it as a plain CLI, clone it and run `scripts/trimwrit`. Python 3.9 or newer, standard library
 only.
 
 ## In production

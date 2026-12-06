@@ -20,7 +20,7 @@ classifiers = [
     "Topic :: Utilities",
 ]
 # Zero runtime dependencies, and that is what makes the plugin install work at all: a Claude
-# Code plugin is copied to a cache directory and never pip-installed, so bin/trimwrit can only
+# Code plugin is copied to a cache directory and never pip-installed, so scripts/trimwrit can only
 # put the package on PYTHONPATH. Anything imported here that is not standard library would be
 # missing at that moment.
 dependencies = []

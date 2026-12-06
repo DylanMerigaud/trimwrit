@@ -31,7 +31,7 @@ tells you what kind of rule would have stopped it.
 ## Then write it down, through the CLI
 
 ```bash
-trimwrit log "<what the user actually said, verbatim>" --tag <handle> --session <session id>
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" log "<what the user actually said, verbatim>" --tag <handle> --session <session id>
 ```
 
 Verbatim. Not your summary of it. The summary is the diagnosis and it belongs in the case; if

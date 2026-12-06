@@ -11,7 +11,7 @@ CLAUDE.md, and what nobody has is a door that will not let an unjustified line t
 ## Check the route first
 
 ```bash
-trimwrit pending
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" pending
 ```
 
 Two routes, and the tool enforces both:
@@ -29,7 +29,7 @@ from lost a rule exactly that way, in an argument that sounded correct.
 ## Write it
 
 ```bash
-trimwrit integrate <correction-id> \
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" integrate <correction-id> \
   --target CLAUDE.md \
   --route counter \
   --incident "<one line: what went wrong, once, on a real day>" \
@@ -97,5 +97,5 @@ Run the case again with the rule in place. The rule is not integrated because yo
 is integrated when the delta says it changed something:
 
 ```bash
-trimwrit run --case <case-dir> --target <the file you just wrote to>
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" run --case <case-dir> --target <the file you just wrote to>
 ```

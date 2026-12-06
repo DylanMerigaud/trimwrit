@@ -25,7 +25,7 @@ that would have used four of them a second earlier.
 ## Write it
 
 ```bash
-trimwrit case <correction-id> \
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" case <correction-id> \
   --prompt "<the prompt that replays the situation>" \
   --forbid "<regex the output must not contain>" \
   --require "<regex the output must contain>" \
@@ -54,7 +54,7 @@ only says what good looks like will pass almost anything.
 ## Then measure it before you trust it
 
 ```bash
-trimwrit run --case <case-dir> --target <the file that will carry the rule>
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" run --case <case-dir> --target <the file that will carry the rule>
 ```
 
 Read the delta, not the score. A case that scores the same with the rule and without it is an

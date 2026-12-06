@@ -12,8 +12,8 @@ harness gets worse every week while every individual decision looks correct.
 ## The findings, and what each one rests on
 
 ```bash
-trimwrit prune --target CLAUDE.md              # orphans only, free, no model call
-trimwrit prune --target CLAUDE.md --results    # adds the measured findings, needs a run first
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" prune --target CLAUDE.md              # orphans only, free, no model call
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" prune --target CLAUDE.md --results    # adds the measured findings, needs a run first
 ```
 
 **orphan**: the rule names a case, and the case is not there. Nothing can ever show this rule is
@@ -39,8 +39,8 @@ step that never ran. Write the rule, or delete the case.
 ## Get a verdict before you delete anything
 
 ```bash
-trimwrit run --decide --ablate rule --target CLAUDE.md
-trimwrit prune --target CLAUDE.md --results
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" run --decide --ablate rule --target CLAUDE.md
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" prune --target CLAUDE.md --results
 ```
 
 `--decide` runs each case 3 times per arm at a time until the pass counts decide (`keep`,
@@ -61,7 +61,7 @@ prune still reads it and says it was measured with a fixed run count, which is a
 ## Deleting
 
 ```bash
-trimwrit prune --target CLAUDE.md --results --apply
+"${CLAUDE_PLUGIN_ROOT}/scripts/trimwrit" prune --target CLAUDE.md --results --apply
 ```
 
 `--apply` deletes orphans and rules whose case is decided `inert`, nothing else. A flat delta

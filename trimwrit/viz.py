@@ -207,7 +207,7 @@ def encode_payload(doc):
 
 def plugin_root():
     """Where THIS package's own repo or installed plugin lives, not `--root` (the project being
-    tracked). Mirrors the fallback in `bin/trimwrit`: `CLAUDE_PLUGIN_ROOT` is set when Claude
+    tracked). Mirrors the fallback in `scripts/trimwrit`: `CLAUDE_PLUGIN_ROOT` is set when Claude
     Code runs the plugin, and a plain clone derives the same path from this file's location."""
     env = os.environ.get("CLAUDE_PLUGIN_ROOT")
     if env:
