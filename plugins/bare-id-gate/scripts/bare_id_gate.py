@@ -434,6 +434,201 @@ def plain_reason(miss, n=None):
             "(bare-id-gate, plain words)".format(PLAIN_MAX_WORDS))
 
 
+
+# ---- vague label --------------------------------------------------------------------------
+# 2026-12-06, lesson s:answer-uses-vague-label-not-concrete: four corrections in four weeks
+# asked what a bare common noun meant. "ok mais banque de quoi?" (2026-11-09), "plafond quotidien
+# de quoi?" (2026-11-09), "table prevu ca veut dire quoi?" (2026-11-24, another project), and on
+# 2026-12-04 a reply headed "## Création ou utilisation ?" that opened "À la création
+# seulement." under the plain line "le test anti-robot n'existe qu'à la création d'un compte"
+# drew "uu parle de reoon du coup? pk tu nome pas": the account was the address checker's, named
+# only in an earlier turn. The noun is clear to the writer who just read the tool; to the reader
+# it is a label with no owner. A noun of VAGUE_NOUNS is anchored when, in the same sentence, a
+# name (a capitalized word that does not open the sentence, an acronym, a code span) or a
+# concrete complement ("de vérification", "of sends", "Gmail") says whose it is. The lines a
+# reader reads first must anchor every such noun: the plain line on its own, a heading and the
+# first sentence under it by themselves or anywhere in the message. A bold label is not read: on
+# 14 days of final messages it drew labels whose item said the rest ("Budget stop:", "Banks
+# wired:").
+VAGUE_NOUNS = {
+    "banque", "banques", "bank", "banks", "plafond", "plafonds", "cap", "caps", "ceiling",
+    "quota", "quotas", "limite", "limites", "limit", "limits", "seuil", "seuils", "threshold",
+    "thresholds", "table", "tables", "création", "creation", "compte", "comptes", "account",
+    "accounts", "queue", "queues", "batch", "batches", "réservoir",
+    "réservoirs", "reservoir", "pool", "pools", "verrou", "verrous", "lock", "locks", "palier",
+    "paliers", "tier", "fenêtre", "fenêtres", "window", "windows", "compteur",
+    "compteurs", "counter", "counters", "crédit", "crédits", "credit", "credits", "clé", "clés",
+    "registre", "registres", "registry", "budget", "budgets",
+}
+ENGLISH_NOUNS = {"bank", "banks", "cap", "caps", "ceiling", "quota", "quotas", "limit", "limits",
+                 "threshold", "thresholds", "table", "tables", "creation", "account",
+                 "accounts", "queue", "queues", "batch", "batches", "reservoir", "pool",
+                 "pools", "lock", "locks", "tier", "window", "windows", "counter", "counters",
+                 "credit", "credits", "registry", "budget", "budgets"}
+# A word after the noun that says whose it is: "le compte pro", "my personal account" reads
+# "personal" before, so only the French order is here.
+OWNER_WORDS = {"pro", "perso", "personnel", "personnelle", "professionnel", "professionnelle",
+               "client", "admin"}
+# Words that only stand between a noun and what owns it: "de la", "d'un", "of the", "pour les".
+LINKS = {"de", "du", "des", "d", "of", "for", "pour", "sur", "on", "chez", "at", "in", "dans",
+         "à", "au", "aux", "to", "par", "by"}
+DETERMINERS = {"le", "la", "les", "l", "un", "une", "the", "a", "an", "ce", "cette", "ces",
+               "this", "that", "these", "those", "notre", "nos", "our", "son", "sa", "ses",
+               "his", "its", "their", "leur", "leurs", "mon", "ma", "mes", "my", "ton", "ta",
+               "tes", "your", "votre", "vos", "chaque", "each", "every", "tout", "toute", "tous",
+               "toutes", "all"}
+# Words that say nothing of whose a noun is: "de quoi", "of it", a pronoun, a number word.
+EMPTY = {"quoi", "it", "them", "ça", "cela", "ceci", "lui", "eux", "elle", "elles", "il", "ils",
+         "what", "which", "lequel", "laquelle", "jour", "jours", "day", "days", "semaine",
+         "week", "mois", "month", "heure", "hour", "hours", "heures", "fois", "time", "times",
+         "base", "nouveau", "nouvelle", "new", "suite", "plus", "moins", "more", "less"}
+TOKEN = re.compile(r"`[^`\n]+`|[^\W_][\w’'-]*", re.U)
+SENTENCE_END = re.compile(r"(?<=[.!?;:])\s+|\n")
+HEADING = re.compile(r"^[ \t]*#{1,6}[ \t]+(.+)$", re.M)
+
+
+def _words(sentence):
+    """[(word, is_name)] of a sentence: a code span, an acronym, or a capitalized word that does
+    not open the sentence is a name. French elisions split: d'un -> d, un."""
+    out = []
+    for i, m in enumerate(TOKEN.finditer(sentence)):
+        tok = m.group(0)
+        if tok.startswith("`"):
+            out.append((tok, True))
+            continue
+        parts = re.split(r"[’']", tok, maxsplit=1)
+        if len(parts) == 2 and len(parts[0]) <= 2 and parts[1]:
+            out.append((parts[0].lower(), False))
+            tok = parts[1]
+        name = (tok[:1].isupper() and (i > 0 or len(out) > 0)) or (
+            len(tok) > 1 and tok.isupper() and tok.rstrip("s").isalpha())
+        out.append((tok if name else tok.lower(), name))
+    return out
+
+
+def _anchored(words, i):
+    """True when the vague noun at words[i] has an owner in its sentence: a name anywhere in it,
+    a name right after it ("compte Gmail"), or a complement after a link word that is neither
+    another vague noun nor an empty word."""
+    if any(name for _, name in words):
+        return True
+    if i + 1 < len(words) and words[i + 1][0] in OWNER_WORDS:
+        return True
+    j = i + 1
+    while j < len(words) and words[j][0] not in LINKS and j - i <= 2:
+        j += 1  # an adjective may stand between: "plafond quotidien de", "lot suivant des"
+    if j < len(words) and words[j][0] in LINKS:
+        j += 1
+        while j < len(words) and (words[j][0] in DETERMINERS or words[j][0] in LINKS):
+            j += 1
+        if j < len(words):
+            w = words[j][0]
+            return w not in VAGUE_NOUNS and w not in EMPTY and not w.isdigit()
+    return False
+
+
+# Adjectives that say how much or when, never whose: "the daily cap", "le nouveau compte".
+EMPTY_MODIFIERS = {"daily", "weekly", "monthly", "hourly", "new", "old", "same", "current",
+                   "main", "first", "last", "next", "other", "full", "own", "free", "paid",
+                   "nouveau", "nouvel", "nouvelle", "nouveaux", "nouvelles", "même", "mêmes",
+                   "premier", "première", "dernier", "dernière", "prochain", "prochaine",
+                   "autre", "autres", "seul", "seule", "faux", "fausse", "vrai", "vraie",
+                   "aucun", "aucune", "quel", "quelle", "quels", "quelles", "big", "small",
+                   "grand", "grande", "petit", "petite", "real", "fake", "only", "whole"}
+NUMBER = re.compile(r"^\d[\d.,]*$")
+
+
+def _noun_use(words, i):
+    """True when words[i] is used as a noun the reader must place: after a determiner, a number,
+    a link word or an empty modifier ("le compte", "44 comptes", "à la création", "daily cap"),
+    or opening the sentence. "ne compte que", "tu comptes" are verbs and are not read."""
+    if i == 0:
+        return True
+    prev = words[i - 1][0]
+    return (prev in DETERMINERS or prev in LINKS or prev in EMPTY_MODIFIERS
+            or bool(NUMBER.match(prev)))
+
+
+def _owned_by_head(words, i):
+    """True when the vague noun is itself the complement of a concrete noun: "ligne de
+    crédits", "la carte de la banque", "vérification d'adresses"; and in English when a concrete
+    word stands before it as its owner: "send queue", "purchase lock", "time limit"."""
+    k = i - 1
+    while k >= 0 and words[k][0] in DETERMINERS:
+        k -= 1
+    if k >= 0 and words[k][0] in LINKS and words[k][0] not in ("à", "au", "aux", "to", "in",
+                                                                "dans", "sur", "on", "at"):
+        k -= 1
+        return k >= 0 and words[k][0] not in VAGUE_NOUNS and words[k][0] not in LINKS \
+            and words[k][0] not in DETERMINERS and words[k][0] not in EMPTY \
+            and not NUMBER.match(words[k][0])
+    prev = words[i - 1][0] if i else ""
+    return bool(prev) and prev.isascii() and prev not in DETERMINERS and prev not in LINKS \
+        and prev not in EMPTY_MODIFIERS and prev not in VAGUE_NOUNS \
+        and prev not in ("what", "which", "it", "its", "per") and not NUMBER.match(prev) and words[i][0].isascii() and words[i][0] in ENGLISH_NOUNS
+
+
+def _has_owner(words, i):
+    return _owned_by_head(words, i) or _anchored(words, i)
+
+
+def _unanchored(sentence):
+    words = _words(sentence)
+    return [w for i, (w, name) in enumerate(words)
+            if not name and w in VAGUE_NOUNS and _noun_use(words, i) and not _has_owner(words, i)]
+
+
+def _owned(sentences):
+    """The vague nouns some sentence of `sentences` gives an owner."""
+    return {w for s in sentences for i, (w, _) in enumerate(_words(s))
+            if w in VAGUE_NOUNS and _has_owner(_words(s), i)}
+
+
+def _sentences(text):
+    return [s for s in SENTENCE_END.split(text) if s and s.strip()]
+
+
+def vague_labels(text, cfg=None):
+    """[(noun, where)] for each vague noun a reader meets first with no owner, in reading
+    order, each noun once. Pure. A message under MIN_WORDS words of prose or a JSON document is
+    not read: a short reply answers the question just asked, in its words."""
+    if not text or text.lstrip().startswith(("{", "[")) or word_count(text) < MIN_WORDS:
+        return []
+    t = prose(FENCE.sub(_blank, text))
+    heads = []
+    for m in HEADING.finditer(t):
+        heads.append((m.group(1), "a heading"))
+        rest = t[m.end():].lstrip("\n")
+        first = _sentences(rest.split("\n\n", 1)[0])
+        if first and not NEW_BLOCK.match(first[0]):
+            heads.append((first[0], "the first sentence under a heading"))
+    anchored_somewhere = _owned(_sentences(MARKER.sub(_blank, t)) + [h for h, _ in heads])
+    found = []
+    for body in plain_lines(t):
+        own = _owned(_sentences(body))
+        for s in _sentences(body):
+            found += [(w, "the plain line") for w in _unanchored(s) if w not in own]
+    for head, where in heads:
+        found += [(w, where) for w in _unanchored(head) if w not in anchored_somewhere]
+    out, seen = [], set()
+    for w, where in found:
+        if w not in seen:
+            seen.add(w)
+            out.append((w, where))
+    return out
+
+
+def vague_reason(found):
+    shown = "; ".join("\"{}\" in {}".format(w, where) for w, where in found[:4])
+    return ("The final message uses a common noun as a label with no owner ({}). You know which "
+            "bank, cap, account, table or queue you mean because you just read the tool; the "
+            "user does not, and has to ask \"which one?\" (\"banque de quoi?\", \"plafond "
+            "quotidien de quoi?\", \"tu parles de Reoon? pourquoi tu ne nommes pas\"). Rewrite "
+            "it: say whose it is in the same sentence, by name or by what it does (\"the "
+            "account at Reoon, the service that checks an address exists\", \"the daily cap of "
+            "50 sends per mailbox\", \"the table of guests planned for the dinner\"). "
+            "(bare-id-gate, vague label)".format(shown))
+
 # 2026-11-25, the same lesson after 0.2.1: five sessions, 31 plain-words refusals over 29 turns.
 # The refusal text works (28 of those turns hold one such refusal, the next answer passes); what
 # leaked was the FIRST answer of each turn, since nothing the producer reads just before it
@@ -484,7 +679,8 @@ def on_stop():
     final = transcript.final_text(payload)
     found = bare_ids(final, cfg)
     miss = plain_words_miss(final, cfg)
-    if not found and not miss:
+    vague = vague_labels(final, cfg)
+    if not found and not miss and not vague:
         trace.chain_clear(HOOK, payload)
         return 0
     details, reasons = [], []
@@ -494,6 +690,9 @@ def on_stop():
     if miss:
         details.append("plain words: " + miss)
         reasons.append(plain_reason(miss, word_count(final)))
+    if vague:
+        details.append("vague label: " + ", ".join(w for w, _ in vague[:4]))
+        reasons.append(vague_reason(vague))
     detail = "; ".join(details)
     if not trace.chain_should_block(HOOK, payload, detail):
         print(trace.cap_message(HOOK, detail))
@@ -502,6 +701,8 @@ def on_stop():
         trace.witness("bare_id_gate", "Stop", "internal_id_bare", payload)
     if miss:
         trace.witness("bare_id_gate", "Stop", "jargon_not_plain_words", payload)
+    if vague:
+        trace.witness("bare_id_gate", "Stop", "vague_label_no_owner", payload)
     print(trace.stop_block(" ".join(reasons), payload, final))
     return 0
 
@@ -518,6 +719,9 @@ def main():
         print("bare-id-gate: " + ("would refuse on {}".format(", ".join(t for _, t in found))
                                   if found else "no bare id, silent"))
         print("bare-id-gate plain words: " + ("would refuse, " + miss if miss else "silent"))
+        vague = vague_labels(final, None)
+        print("bare-id-gate vague label: " + ("would refuse on {}".format(
+            ", ".join(w for w, _ in vague)) if vague else "silent"))
         return 0
     return trace.run(HOOK, "Stop", on_stop, TIMEOUT_S)
 

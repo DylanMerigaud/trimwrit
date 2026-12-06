@@ -107,6 +107,24 @@ in a shorter reply is never refused. A missing-line refusal names the word count
 RER, TGV, TER, SNCF, RATP, GPS and WC join the everyday list ("les crêperies près du RER" was
 refused). The four replies are replayed in `tests/gates/plain_words_shape_replays.json`.
 
+0.6.0: four corrections in four weeks asked what a bare common noun meant: "ok mais banque de
+quoi?", "plafond quotidien de quoi?", "table prevu ca veut dire quoi?", and "À la création
+seulement => uu parle de reoon du coup? pk tu nome pas". The last reply's plain line said "the
+anti-robot test only comes at the creation of an account" and its heading "Création ou
+utilisation ?": the account was the address checker's, named only in an earlier turn. The same
+Stop hook now refuses a long message (80 words or more) where a noun of a closed list (bank,
+cap, limit, threshold, table, creation, account, queue, batch, pool, lock, tier, window,
+counter, credits, key, registry, budget, in French and English) has no owner in the lines read
+first: the plain line on its own, a heading and the first sentence under it anywhere in the
+message. A noun has an owner when its sentence holds a name (a capitalized word past the first,
+an acronym, a code span), a concrete complement ("plafond quotidien d'envois", "compte pro"), a
+concrete head ("ligne de crédits") or, in English, a concrete word before it ("send queue",
+"time limit"). A verb ("ne compte que") and a bold label are not read. Refusal class
+`vague_label_no_owner`. Measured on 704 distinct long final messages of 14 days: 28 refused
+(4.0 percent) in 5 sessions, nearly all "comptes" with no service named, the shape the Reoon
+correction answered; the false refusals seen were a game's bank and an account named in the
+sentence before. The reply is replayed in `tests/gates/vague_label_replays.json`.
+
 ## Install
 
 ```

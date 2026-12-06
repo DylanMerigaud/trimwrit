@@ -649,3 +649,67 @@ def test_a_train_line_is_a_plain_word_and_a_house_acronym_is_not():
     assert gate.plain_words_miss(msg + ok, BARE) is None
     miss = gate.plain_words_miss(msg + "En clair : le CDN ne sert plus les pages.", BARE)
     assert miss and "an acronym (CDN)" in miss, miss
+
+
+# ---- vague label (0.6.0, 2026-12-06): a common noun used as a label with no owner -----------
+# Lesson s:answer-uses-vague-label-not-concrete: "ok mais banque de quoi?" (2026-11-09),
+# "plafond quotidien de quoi?" (2026-11-09), "table prevu ca veut dire quoi?" (2026-11-24) and
+# "À la création seulement => uu parle de reoon du coup? pk tu nome pas." (2026-12-04), the one
+# whose reply survives and is replayed verbatim, cut before a list naming third parties.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                       "vague_label_replays.json"), encoding="utf-8") as _fh:
+    VAGUE_REPLAYS = json.load(_fh)
+FILLER = " ".join(["Le reste du message suit son cours sans rien de neuf."] * 9)
+
+
+def test_the_reoon_reply_is_refused():
+    found = gate.vague_labels(VAGUE_REPLAYS[0]["final_message"], BARE)
+    assert ("création", "the plain line") in found, found
+
+
+def test_the_reoon_reply_blocks_through_the_hook(tmp_path):
+    path = make_transcript(tmp_path, VAGUE_REPLAYS[0]["final_message"])
+    reason = blocked(run_py(NAME, SCRIPT, stop(path, "vague-1"), tmp_path))
+    assert "\"création\" in the plain line" in reason and "(bare-id-gate, vague label)" in reason
+    refusals = rows(os.path.join(str(tmp_path), "door-refusals.jsonl"))
+    assert ("bare_id_gate", "Stop", "vague_label_no_owner") in [
+        (x["door"], x["event"], x["reason_class"]) for x in refusals]
+
+
+@pytest.mark.parametrize("line, noun", [
+    ("En clair : ne relance pas la banque, elle est déjà à jour.", "banque"),
+    ("En clair : on a touché le plafond quotidien, le reste part demain.", "plafond"),
+    ("En clair : la table prévue tient toujours, rien à faire de ton côté.", "table"),
+    ("In plain words: the queue is jammed again, nothing for you to do.", "queue"),
+])
+def test_each_correction_shape_is_refused(line, noun):
+    found = gate.vague_labels(line + "\n\n" + FILLER, BARE)
+    assert noun in [w for w, _ in found], found
+
+
+@pytest.mark.parametrize("line", [
+    "En clair : le test anti-robot n'existe qu'à l'ouverture d'un compte chez Reoon, le service "
+    "qui vérifie qu'une adresse existe, jamais à l'usage.",
+    "En clair : le plafond quotidien d'envois par boîte est atteint, le reste part demain.",
+    "En clair : la table des invités prévue pour le dîner tient toujours.",
+    "In plain words: the send queue is jammed again, nothing for you to do.",
+    "En clair : la connexion au compte pro est lancée et tourne.",
+    "En clair : le verrou d'envoi ne compte que l'accord donné après.",
+    "In plain words: jobs were killed at a time limit set too low. That limit is now raised.",
+])
+def test_a_noun_with_its_owner_passes(line):
+    assert gate.vague_labels(line + "\n\n" + FILLER, BARE) == []
+
+
+def test_a_heading_and_its_first_sentence_need_an_owner_somewhere():
+    plain = ("En clair : les comptes Reoon, le service qui vérifie les adresses, ne demandent un "
+             "test anti-robot qu'à leur ouverture.")
+    vague = plain + "\n\n## Création ou utilisation ?\n\nÀ la création seulement.\n\n" + FILLER
+    assert ("création", "a heading") in gate.vague_labels(vague, BARE)
+    fixed = vague.replace("## Création ou utilisation ?", "## Comptes Reoon : création ou usage ?")
+    assert gate.vague_labels(fixed, BARE) == []
+
+
+def test_a_short_reply_or_a_json_result_is_not_read():
+    assert gate.vague_labels("En clair : la banque est à jour.", BARE) == []
+    assert gate.vague_labels('{"result": "la banque ' + FILLER + '"}', BARE) == []
