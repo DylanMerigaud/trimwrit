@@ -358,6 +358,10 @@ def plain_lines(text):
     return out
 
 
+def sentence_count(body):
+    return len([x for x in re.split(r"(?<=[.!?])\s+", body.strip()) if WORD.search(x)])
+
+
 def over_length(body, n):
     """The over-length why, naming the cut: sessions trimmed 44 words to 41 and 42 and were
     refused again, because they counted by eye. Name how many words go and quote the ones past
@@ -365,10 +369,11 @@ def over_length(body, n):
     words = list(WORD.finditer(body))
     tail = body[words[PLAIN_MAX_WORDS].start():].strip()
     return ("{} words, over {}: cut at least {} (the words past the {}th are \"{}\"); write it "
-            "again at about {} words rather than trimming to the limit: keep what changed and "
-            "what waits on him, drop a clause, a list item or a number"
+            "again as two short sentences of about {} words rather than trimming to the limit "
+            "(it has {} sentences now): keep what changed and what waits on him, drop a clause, a list "
+            "item or a number"
             .format(n, PLAIN_MAX_WORDS, n - PLAIN_MAX_WORDS, PLAIN_MAX_WORDS, tail,
-                    PLAIN_TARGET_WORDS))
+                    PLAIN_TARGET_WORDS, sentence_count(body)))
 
 
 def jargon_in(body, cfg=None):
@@ -643,18 +648,31 @@ PRIME_EVENTS = ("UserPromptSubmit", "SessionStart")
 # The shape is what the writer sees: on 14 days of final messages, 360 of the 364 replies of 80
 # words or more that skipped the line held a list or three paragraphs or more. So the prime asks
 # the line on that shape; a line in a shorter reply is never refused.
-def prime_text():
+# 2026-12-07, the same lesson after 0.5.0: one session, every prompt primed, every long reply
+# carrying its line, was still refused five times on what the line held: "RAM", "correcteur"
+# (a French word of `plain_jargon_extra` the prime never showed; it named "fixer" only), two
+# headings saying "Ce qui bloque" and "Ce qui bloquait" under a line silent on it, and 41 words in
+# three sentences. On 14 days of final messages, 75 of 728 plain lines were refused: 46 over 40
+# words, 18 on a house word (fixer 7, banque 4, correcteur 2), 8 on an acronym, 6 on a blocked
+# heading. 38 of the 46 over-long lines had three sentences or more; of 369 lines of one or two
+# sentences, 8 ran over. So the prime names what the writer can see: two sentences, the acronyms
+# that leaked, every house word of the configuration in both languages, the blocked heading.
+def prime_text(cfg=None):
+    house = ", ".join(sorted(set(house_words(_settings(cfg)))))
     return ("Before you send the reply that ends this turn: if it holds a list, or three "
             "paragraphs or more, or runs past {} words (you do not count words while you write, "
             "so go by the shape: a three-bullet answer of a few lines is already past it), it "
             "carries ONE line headed \"En clair :\" (French reply) or \"In plain words:\" "
-            "(English), first, about {} words, never over {}, followed by a blank line: what it "
-            "is, what it changes for the user, what they have to do. No code, file, command, "
-            "acronym, id or word naming the machine's parts (harness, fixer, bank); when the "
-            "message reports something blocked, that line says what is blocked and why. "
-            "Or answer in two short paragraphs, no list, under {} words, and skip the line. "
-            "(bare-id-gate)".format(MIN_WORDS, PLAIN_TARGET_WORDS, PLAIN_MAX_WORDS,
-                                     SHORT_TARGET_WORDS))
+            "(English), first, followed by a blank line: what it is, what it changes for the "
+            "user, what they have to do. That line is two short sentences at most, about {} "
+            "words: a third sentence is how it runs past {}, the limit. It holds no code, file, "
+            "command or id, no acronym even a common one (RAM, IP, PR, CSV: say the memory, the "
+            "address, the change, the spreadsheet), and none of these words for the machine's "
+            "parts, in any language: {}. If a heading or a bold label of the reply says something "
+            "is or was blocked (bloque, bloquait, blocked), the line says what, why, and whether "
+            "it still is. Or answer in two short paragraphs, no list, under {} words, and skip "
+            "the line. (bare-id-gate)".format(MIN_WORDS, PLAIN_TARGET_WORDS, PLAIN_MAX_WORDS,
+                                               house, SHORT_TARGET_WORDS))
 
 
 def on_prime():
@@ -664,8 +682,9 @@ def on_prime():
         return 0
     if event == "SessionStart" and payload.get("source") not in ("compact", "resume"):
         return 0
+    cfg = trace.plugin_settings(payload, root=PLUGIN_ROOT)
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event,
-                                             "additionalContext": prime_text()}},
+                                             "additionalContext": prime_text(cfg)}},
                      ensure_ascii=False))
     return 0
 

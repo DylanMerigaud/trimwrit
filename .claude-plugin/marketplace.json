@@ -100,7 +100,7 @@
       "name": "bare-id-gate",
       "source": "./plugins/bare-id-gate",
       "description": "Refuses to end a turn whose final message shows an internal id standing alone (a commit sha, a ticket key, a queue code) instead of naming the thing in the user's words, explains at length without one plain-words line a reader who never saw the tool follows, or leaves a common noun (a bank, a cap, an account, a table) with no owner where the reader looks first.",
-      "version": "0.6.0",
+      "version": "0.7.0",
       "author": { "name": "Dylan Merigaud" },
       "license": "MIT",
       "category": "productivity",

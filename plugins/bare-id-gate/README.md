@@ -107,6 +107,15 @@ in a shorter reply is never refused. A missing-line refusal names the word count
 RER, TGV, TER, SNCF, RATP, GPS and WC join the everyday list ("les crêperies près du RER" was
 refused). The four replies are replayed in `tests/gates/plain_words_shape_replays.json`.
 
+0.7.0: past 0.5.0 one session, every long reply carrying its line, was refused five times on
+what the line held: "RAM", "correcteur" (a configured house word the prime never showed), two
+headings saying something was blocked under a silent line, and 41 words in three sentences. On
+14 days, 75 of 728 plain lines were refused, 46 of them over 40 words, 38 of those in three
+sentences or more. The prime (UserPromptSubmit) now reads the configuration and lists every house
+word, asks for two short sentences at most, names the acronyms that leaked and the blocked
+heading; an over-long refusal says how many sentences the line has. The five lines are replayed
+in `tests/gates/test_bare_id_gate.py`.
+
 0.6.0: four corrections in four weeks asked what a bare common noun meant: "ok mais banque de
 quoi?", "plafond quotidien de quoi?", "table prevu ca veut dire quoi?", and "À la création
 seulement => uu parle de reoon du coup? pk tu nome pas". The last reply's plain line said "the

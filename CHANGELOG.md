@@ -19,6 +19,18 @@
   grade() now carries `grade.case_fields(case)` and bank.main puts those fields on the row of an
   unanswered case.
 
+## bare-id-gate 0.7.0, 2026-12-07
+
+- **The prime names what the plain line may not hold, in the user's own words.** Past 0.5.0 one
+  session, every long reply carrying its line, was refused five times on the line's content:
+  "RAM", "correcteur" (a configured French house word the prime never showed; it named "fixer"
+  only), two headings saying "Ce qui bloque" and "Ce qui bloquait" under a silent line, and 41
+  words in three sentences. On 14 days, 75 of 728 plain lines were refused: 46 over 40 words (38
+  of them three sentences or more, against 8 of 369 lines of one or two), 18 on a house word, 8 on
+  an acronym, 6 on a blocked heading. The prime now lists every house word of the configuration,
+  asks for two short sentences at most, names the common acronyms that leaked and the blocked
+  heading; an over-long refusal says how many sentences the line has. The door refuses the same.
+
 ## bare-id-gate 0.5.0, 2026-12-03
 
 - **The plain line is asked on the shape the writer sees, not on a word count.** One session,

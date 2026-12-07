@@ -542,7 +542,7 @@ def test_a_wrapped_plain_line_is_still_read_whole():
 def test_an_over_long_refusal_names_the_target_not_the_limit():
     line = LESSON_TOO_LONG[0][0]
     miss = gate.plain_words_miss(REPLAYS[3]["final_message"] + "\n\n" + line, BARE)
-    assert "again at about {} words".format(gate.PLAIN_TARGET_WORDS) in miss
+    assert "two short sentences of about {} words".format(gate.PLAIN_TARGET_WORDS) in miss
 
 
 # ---- 0.4.0: the two relapses past 0.3.0 (lesson s:explained-in-jargon-not-plain-words) ----
@@ -713,3 +713,63 @@ def test_a_heading_and_its_first_sentence_need_an_owner_somewhere():
 def test_a_short_reply_or_a_json_result_is_not_read():
     assert gate.vague_labels("En clair : la banque est à jour.", BARE) == []
     assert gate.vague_labels('{"result": "la banque ' + FILLER + '"}', BARE) == []
+
+
+# ---- the same lesson after 0.5.0 (2026-12-04 and 05): the line was there, its content leaked -
+# One growth-cockpit session, every prompt primed and every long reply carrying its line, was
+# refused five times on what the line held. The five lines are replayed verbatim; each is still
+# refused, and the prime now names the trap each fell in before the writer writes.
+USER_EXTRA = {"id_patterns_extra": [], "reason_suffix": "",
+              "plain_jargon_extra": ["banque", "correcteur", "correcteurs", "témoin", "témoins",
+                                     "sceptique"]}
+CONTENT_RELAPSES = [
+    ("En clair : la carte Collective était fausse et je l'ai retirée, la RAM avait un gros "
+     "coupable Dofus que j'ai corrigé, et il te reste 11 décisions, la bague en premier.",
+     "", "an acronym (RAM)"),
+    ("En clair : la carte Collective était fausse, je l'ai retirée et un correcteur répare sa "
+     "cause. La mémoire du serveur était mangée par un journal du jeu Dofus, corrigé. Il te reste "
+     "9 décisions, la bague d'abord.", "", "(correcteur)"),
+    ("En clair : Prospeo a déjà été interrogé sur toutes les boîtes du Texas ce mois-ci, sans "
+     "résultat utile. La bague est classée. Le point 8, c'est 44 tests « je ne suis pas un robot "
+     "» que toi seul passes.",
+     "- **Ce qui bloque** : chaque création de compte finit par un test « je ne suis pas un "
+     "robot », que la machine rate.", "reports something blocked"),
+    ("En clair : sur 247 messages reçus en 14 jours, 150 n'auraient jamais dû arriver sur ton "
+     "téléphone. L'audit est fait, le plan de correction est prêt ci-dessous ; il est gros, donc "
+     "il attend ton go. Le Texas passe maintenant par le résidentiel.", "", "41 words, over 40"),
+    ("En clair : rien à décider pour Medium. Ta consigne « un post tu me consulte pas » couvre "
+     "la publication ; une session publie les quatre histoires corrigées et me rend son "
+     "résultat.",
+     "**Ce qui bloquait** : le contrôle d'envoi retenait la publication en attendant ton accord.",
+     "reports something blocked"),
+]
+
+
+def test_the_five_content_relapses_are_still_refused():
+    body = SHAPE_REPLAYS[0]["final_message"]
+    for line, extra, why in CONTENT_RELAPSES:
+        msg = line + "\n\n" + body + ("\n\n" + extra if extra else "")
+        miss = gate.plain_words_miss(msg, USER_EXTRA)
+        assert miss and why in miss, (line, miss)
+
+
+def test_the_prime_names_each_trap_the_relapses_fell_in():
+    text = gate.prime_text(USER_EXTRA)
+    assert "RAM" in text                                   # the acronym that leaked
+    for word in USER_EXTRA["plain_jargon_extra"] + gate.HOUSE_WORDS:
+        assert word in text, word                          # every house word, configured ones too
+    assert "bloquait" in text and "heading or a bold label" in text
+    assert "two short sentences at most" in text
+    assert "about {} words".format(gate.PLAIN_TARGET_WORDS) in text
+
+
+def test_the_primed_hook_reads_the_configured_house_words(tmp_path):
+    write_config(tmp_path, {NAME: {"plain_jargon_extra": ["correcteur"]}})
+    out = prime(tmp_path, "UserPromptSubmit", prompt="go")
+    assert "correcteur" in out["additionalContext"]
+
+
+def test_an_over_long_refusal_counts_the_sentences():
+    line, _, _ = CONTENT_RELAPSES[3]
+    miss = gate.plain_words_miss(line + "\n\n" + SHAPE_REPLAYS[0]["final_message"], USER_EXTRA)
+    assert "(it has 3 sentences now)" in miss, miss
