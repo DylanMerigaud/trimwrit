@@ -30,6 +30,16 @@ Three hooks, one script (`scripts/choice_gate.py`):
   - the user just repeated a choice and the answer names under half of the words of what he
     repeated (typos tolerated: "riselsing" finds "Riesling", "pino" finds "Pinot").
 
+  - the answer puts on the user a plan, a wish or a statement he never typed ("puisque tu veux
+    changer de jour", "you said", "ton plan de"): under half of the claimed words appear in any
+    of his prompts of the session. A conditional ("si tu veux"), a question or a quote claims
+    nothing; with no typed prompt on record nothing is judged.
+  - the user just disputed such a premise ("jai pas penser changer de jorus", "je lui ai jamais
+    demander", "t'as vu ca d'ou?", "i never said") and the answer neither takes it back in a line
+    nor names what he actually asks (lesson `s:assumed-dylan-plan-never-stated`, nine
+    corrections in two projects, 2026-09-30 to 2026-11-29). The prompt hook hands the ledger
+    back with the order to answer from his words only.
+
   The reason quotes his words. After three blocks in a row the turn ends (gatekit chain cap). A
   `SubagentStop` is ignored. A crash or a timeout lets the turn end and says so; there is no
   switch, enable or disable the plugin with `claude plugin enable|disable`.

@@ -205,3 +205,75 @@ def test_eval_case_graders_bite():
     from trimwrit.check import check_case
     for case in eval_cases(NAME):
         assert check_case(case) == [], case.path
+
+
+# Lesson s:assumed-dylan-plan-never-stated: the answer put on the user a plan he never stated, and
+# he had to dispute it. Verbatim (growth-cockpit .trimwrit/ledger.jsonl, id: text).
+PREMISE = {
+    "0823": "jai rien compris, jai pas penser changer de jorus. le jours ou devait prendre le "
+            "louvre on fait quoi d'autres?",
+    "0754": "chercher a laeroport? je crois pas t'as vu ca d'ou? vaut mieux un uber non ?",
+    "0620": "heloise je lui ai jamais demander! wtf, bah ecoute faut l'inviter encore avec le "
+            "faire part",
+}
+
+
+def test_0823_inferred_day_change_is_refused(tmp_path):
+    """The answer before 0823 moved the Louvre to another day when he asked whether to buy now."""
+    prompt(tmp_path, "s", "pour le louvre tu me reco de le prendre? maintenant?")
+    reason = blocked(stop(tmp_path, "s", "Puisque tu veux changer de jour pour le Louvre, "
+                                         "je te recommande aujourd'hui avant le train."))
+    assert "changer" in reason and "never typed" in reason
+
+
+def test_a_claim_he_typed_passes(tmp_path):
+    prompt(tmp_path, "s", "pour le louvre tu me reco de le prendre? maintenant?")
+    passed(stop(tmp_path, "s", "Tu as demande si on prend le Louvre maintenant : oui, 10:30."))
+
+
+def test_a_conditional_or_a_question_claims_nothing(tmp_path):
+    prompt(tmp_path, "s", "pour le louvre tu me reco de le prendre? maintenant?")
+    passed(stop(tmp_path, "s", "Oui, prends-le maintenant. Si tu veux changer de jour, le "
+                               "jeudi reste ouvert. Tu veux que je prepare le panier ?"))
+
+
+def test_no_typed_prompt_judges_nothing(tmp_path):
+    passed(stop(tmp_path, "s", "Puisque tu veux changer de jour pour le Louvre, voici."))
+
+
+@pytest.mark.parametrize("cid", sorted(PREMISE))
+def test_a_dispute_needs_the_premise_taken_back(tmp_path, cid):
+    r = prompt(tmp_path, cid, PREMISE[cid])
+    ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+    assert "never made" in ctx
+    blocked(stop(tmp_path, cid, "Voici le plan mis a jour pour la journee."))
+
+
+def test_0823_retracted_and_answered_passes(tmp_path):
+    prompt(tmp_path, "s", PREMISE["0823"])
+    passed(stop(tmp_path, "s", "Pardon, j'avais mal compris : on ne change pas de jour. Le jour "
+                               "du Louvre, on ajoute les Tuileries et Notre-Dame."))
+
+
+def test_0823_retracted_but_question_ignored_is_refused(tmp_path):
+    prompt(tmp_path, "s", PREMISE["0823"])
+    reason = blocked(stop(tmp_path, "s", "Pardon, j'avais mal compris. La machine est saturee."))
+    assert "louvre" in reason
+
+
+def test_0754_uber_answered_passes(tmp_path):
+    prompt(tmp_path, "s", PREMISE["0754"])
+    passed(stop(tmp_path, "s", "Tu n'as jamais dit qu'on venait les chercher, j'avais suppose. "
+                               "Oui, un Uber Van depuis CDG, environ 70 EUR."))
+
+
+def test_0620_invite_answered_passes(tmp_path):
+    prompt(tmp_path, "s", PREMISE["0620"])
+    passed(stop(tmp_path, "s", "Pardon, je l'avais suppose. Heloise est ajoutee a la liste du "
+                               "faire-part pour l'inviter."))
+
+
+def test_a_dispute_arms_only_its_own_turn(tmp_path):
+    prompt(tmp_path, "s", PREMISE["0823"])
+    prompt(tmp_path, "s", "ok merci")
+    passed(stop(tmp_path, "s", "Avec plaisir."))

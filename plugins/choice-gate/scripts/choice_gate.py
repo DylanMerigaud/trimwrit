@@ -90,7 +90,49 @@ REMOVAL_CTX_SRC = (
     r"sans|pas de|pas d'|aucun\w*|no|not|without|instead|au lieu|remplac\w*|replac\w*|"
     r"exclu\w*|plutot que|rather than|ni)\b")
 
+# A claim, in the answer, of what the user wants, plans, said or asked (lesson
+# s:assumed-dylan-plan-never-stated). A conditional ("si tu veux", "if you want") or a question
+# claims nothing.
+ATTRIB_SRC = (
+    r"\b(?:tu\s+(?:veux|voulais|souhaites|comptes|prevois|envisages|preferes|"
+    r"(?:as|avais)\s+(?:dit|demande|mentionne|prevu|choisi|decide|evoque|parle\s+de)|"
+    r"penses\s+(?:changer|prendre|aller|faire|partir|garder|annuler|deplacer|inviter))|"
+    r"vous\s+(?:voulez|comptez|prevoyez|souhaitez)|"
+    r"(?:ton|votre)\s+(?:plan|idee|souhait|choix)\s+(?:de|d')|"
+    r"you\s+(?:want|wanted|plan|planned|intend|mentioned|said|asked\s+(?:for|to)|prefer|"
+    r"decided|chose|are\s+planning)|your\s+(?:plan|idea|request|wish)\s+to)\b")
+NOT_A_CLAIM_SRC = (r"(?:\b(?:si|s'il|if|whether|est-ce que|quand|des que|comme|when|whenever|"
+                   r"as|do|does|did)\s+(?:\w+\s+)?$)")
+# The user disputing a premise the answer put on him: "jai pas penser changer de jorus", "je lui
+# ai jamais demander", "t'as vu ca d'ou?", "i never said".
+DISPUTE_VERB = (r"(?:dit|demande\w*|pense\w*|parle|prevu|voulu|propose|accepte|choisi|"
+                r"decide|envisage|compte|invite)")
+DISPUTE_SRC = (
+    r"\b(?:j\s*'?\s*ai\s+(?:jamais|pas|rien)\s+" + DISPUTE_VERB +
+    r"|je\s+(?:lui|leur|t|te|vous|l)\s*'?\s*(?:ai|avais)\s+(?:jamais|pas)\s+" + DISPUTE_VERB +
+    r"|(?:t\s*'?\s*as|tu\s+as)\s+vu\s+(?:ca|ça)\s+(?:d\s*'?\s*ou|ou)"
+    r"|d\s*'?\s*ou\s+tu\s+(?:sors|tiens|as\s+vu)|tu\s+sors\s+(?:ca|ça)\s+d\s*'?\s*ou"
+    r"|qui\s+(?:t\s*'?\s*a|a)\s+dit|c\s*'?\s*est\s+qui\s+qui\s+a\s+dit"
+    r"|i\s+(?:never|didn'?t|did\s+not)\s+(?:say|said|ask|asked|plan|planned|want|wanted|"
+    r"mention|mentioned)|where\s+did\s+you\s+get\s+(?:that|this)|who\s+said)\b")
+# A line taking the premise back.
+RETRACT_SRC = (
+    r"\b(?:pardon|desole\w*|excuse\w*|je\s+retire|j\s*'?\s*(?:ai|avais)\s+(?:suppose|cru|"
+    r"imagine|invente|mal\s+compris|mal\s+lu)|mal\s+compris|mal\s+lu|mon\s+erreur|"
+    r"erreur\s+de\s+ma\s+part|tu\s+n\s*'?\s*(?:as|avais)\s+(?:jamais|pas|rien)\s+\w+|"
+    r"(?:rien|aucun\w*)\s+ne\s+(?:change|bouge)|ne\s+change\s+pas|aucun\s+changement|"
+    r"je\s+n\s*'?\s*aurais\s+pas|my\s+mistake|my\s+bad|sorry|i\s+assumed|i\s+misread|"
+    r"i\s+misunderstood|you\s+(?:never|didn'?t|did\s+not)\s+\w+|nothing\s+changes)\b")
+QUESTION_STOP = set("""
+quoi autre autres devait doit prendre peut faut combien comment pourquoi quel quelle quels
+quelles vaut mieux crois pense what how where when which why should would could
+""".split())
+
 CHOICE = re.compile(CHOICE_SRC)
+ATTRIB = re.compile(ATTRIB_SRC)
+NOT_A_CLAIM = re.compile(NOT_A_CLAIM_SRC)
+DISPUTE = re.compile(DISPUTE_SRC)
+RETRACT = re.compile(RETRACT_SRC)
 REPEAT = re.compile(REPEAT_SRC)
 REMOVE = re.compile(REMOVE_SRC)
 PREFER = re.compile(PREFER_SRC)
@@ -200,6 +242,56 @@ def insist_words(prompt):
     return [], None
 
 
+def dispute(prompt):
+    """(disputed clause, question words) when a typed prompt says the answer put on the user a
+    plan or a statement he never made ("jai pas penser changer de jorus"), else (None, []). The
+    question words are those of what he actually asks (his last other clause, a question first):
+    the next answer has to answer it."""
+    if not is_typed(prompt):
+        return None, []
+    cs = clauses(prompt)
+    hit = next((c for c in cs if DISPUTE.search(fold(c))), None)
+    if not hit:
+        return None, []
+    rest = [c for c in cs if c is not hit and not DISPUTE.search(fold(c))]
+    asked = [c for c in rest if c.rstrip().endswith("?")] or rest
+    ws = [w for w in significant(asked[-1]) if w not in QUESTION_STOP][:INSIST_WORDS] \
+        if asked else []
+    return hit, ws
+
+
+def claims(final_text):
+    """[(sentence, claimed words)]: each sentence of the answer that says what the user wants,
+    plans, said or asked, with the words of what it puts on him. A conditional or a question
+    claims nothing."""
+    out = []
+    for sent in re.split(r"(?<=[.!?:])\s+|\n+", final_text or ""):
+        f = fold(sent)
+        if f.rstrip().endswith("?") or '"' in f or "«" in f:
+            continue  # a question asks; a quote carries its own source
+        for m in ATTRIB.finditer(f):
+            if NOT_A_CLAIM.search(f[:m.start()][-30:]):
+                continue
+            ws = significant(re.split(r"[,;(]", f[m.end():])[0], ITEM_WORDS)
+            if len(ws) >= 2:
+                out.append((sent.strip(), ws))
+    return out
+
+
+def unstated_claim(final_text, entries):
+    """(sentence, words the user never typed) of the first claim the session ledger does not
+    carry (under half of its words in anything he typed), or None. With no typed prompt on
+    record (a headless worker, a session older than the plugin) nothing is judged."""
+    said = [w for e in entries for w in words(e.get("text") or "")]
+    if not said:
+        return None
+    for sent, ws in claims(final_text):
+        missing = [w for w in ws if not _typed(said, w)]
+        if len(ws) - len(missing) < (len(ws) + 1) // 2:
+            return sent, missing
+    return None
+
+
 # -- storage ----------------------------------------------------------------------------------
 
 def _key(session_id):
@@ -249,6 +341,31 @@ def set_insist(session_id, ws, clause):
         json.dump({"words": ws, "clause": clause}, fh, ensure_ascii=False)
 
 
+def dispute_path(session_id):
+    return os.path.join(trace.data_dir(), "choices", _key(session_id) + ".dispute.json")
+
+
+def set_dispute(session_id, clause, ws):
+    path = dispute_path(session_id)
+    if not clause:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump({"clause": clause, "words": ws}, fh, ensure_ascii=False)
+
+
+def read_dispute(session_id):
+    try:
+        with open(dispute_path(session_id), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
 def read_insist(session_id):
     try:
         with open(insist_path(session_id), encoding="utf-8") as fh:
@@ -287,6 +404,14 @@ def _near(tokens, w):
         return True
     return any(abs(len(t) - len(w)) <= 3 and
                difflib.SequenceMatcher(None, t, w).ratio() >= 0.75 for t in tokens)
+
+
+def _typed(tokens, w):
+    """`w` among what the user typed, a plural or a typo of it ("jorus" for "jours"); a short
+    word is never matched on a near spelling ("jour" is not "pour")."""
+    return _has(tokens, w) or (len(w) >= 5 and any(
+        abs(len(t) - len(w)) <= 2 and difflib.SequenceMatcher(None, t, w).ratio() >= 0.8
+        for t in tokens))
 
 
 def kept_exclusion(final_text, live):
@@ -342,7 +467,17 @@ def on_prompt():
     append_ledger(sid, clauses(prompt))
     ws, clause = insist_words(prompt)
     set_insist(sid, ws, clause)
-    if ws:
+    disputed, asked = dispute(prompt)
+    set_dispute(sid, disputed, asked)
+    if disputed:
+        context = ("choice-gate: the user says the last answer put on him a plan or a statement "
+                   "he never made (\"{}\"). Take it back in one line, then answer only what he "
+                   "asks now, from what he typed (the ledger below), never from a plan you "
+                   "inferred.\n\n{}").format(disputed, ledger_context(read_ledger(sid)))
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                 "additionalContext": context}},
+                         ensure_ascii=False))
+    elif ws:
         context = ("choice-gate: the user is repeating a choice he already stated (\"{}\"): an "
                    "earlier answer dropped it. Apply it in full now, and every other choice "
                    "below, and say in the answer what changed for it.\n\n{}").format(
@@ -366,8 +501,30 @@ def on_session():
     return 0
 
 
-def judge(final_text, entries, insist):
+def judge(final_text, entries, insist, disputed=None):
     """(reason class, reason) of a refusal, or None."""
+    if disputed:
+        if not RETRACT.search(fold(final_text)):
+            return "disputed_premise_kept", (
+                "The user just said the last answer put on him something he never said or "
+                "planned (\"{}\"). Take that premise back in one plain line first, then answer "
+                "what he asks, from his own words only. (choice-gate)").format(
+                    disputed["clause"])
+        tokens = words(final_text)
+        ws = disputed.get("words") or []
+        if ws and not any(_near(tokens, w) for w in ws):
+            return "disputed_question_unanswered", (
+                "The user disputed a premise and asked something else (about {}); the answer "
+                "does not address it. Answer his actual question. (choice-gate)").format(
+                    ", ".join(ws))
+    claim = unstated_claim(final_text, entries)
+    if claim:
+        sent, missing = claim
+        return "unstated_plan_claimed", (
+            "The final message puts on the user a plan, a wish or a statement he never typed in "
+            "this session: \"{}\" ({} appear in none of his messages). Answer the question he "
+            "asked, from his own words; if you infer a plan, ask him instead of stating it, or "
+            "quote where he said it. (choice-gate)").format(sent[:200], ", ".join(missing))
     hit = kept_exclusion(final_text, live_exclusions(entries))
     if hit:
         x, line = hit
@@ -393,7 +550,7 @@ def on_stop():
     cfg = trace.plugin_settings(payload, root=PLUGIN_ROOT)
     sid = trace.session_key(payload)
     text = transcript.final_text(payload)
-    verdict = judge(text, read_ledger(sid), read_insist(sid))
+    verdict = judge(text, read_ledger(sid), read_insist(sid), read_dispute(sid))
     if not verdict:
         trace.chain_clear(HOOK, payload)
         return 0

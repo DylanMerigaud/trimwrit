@@ -49,8 +49,8 @@
     {
       "name": "choice-gate",
       "source": "./plugins/choice-gate",
-      "description": "Keeps a per-session ledger of the choices the user states, hands it back after every compaction, and refuses a final message that keeps something the user excluded or ignores a choice he just had to repeat.",
-      "version": "0.1.0",
+      "description": "Keeps a per-session ledger of the choices the user states, hands it back after every compaction, and refuses a final message that keeps something the user excluded, ignores a choice he just had to repeat, or puts on him a plan he never typed.",
+      "version": "0.2.0",
       "author": { "name": "Dylan Merigaud" },
       "license": "MIT",
       "category": "productivity",
