@@ -367,6 +367,65 @@ DOUBT_REASON = ("The user doubts a statement (\"{}\") and this turn read nothing
                 "say plainly that it is not verified and why. (claim-gate)")
 
 
+# A rule stated for a whole place ("le stockage Google au Perou se paie en dollars", "aucune taxe
+# ne s'applique au Texas") with no published source read in the turn: the doubt check above
+# fires only once the user doubts, and correction 0849 (2026-12-10, mariage-fr-pe) came with no
+# doubt typed: two prices read on ONE account became the rule of the country. Such a sentence
+# passes when the turn read a published source (WebSearch, WebFetch, a subagent, a workflow), when
+# it names the sample it comes from ("sur ton compte", "on this account", "chez Yuliana"), or when
+# it hedges.
+PLACE_RE = re.compile(
+    r"\b(?:[Aa]ux?|[Ee]n|[Ii]n)\s+(?:the\s+)?[A-Z\u00c0-\u00dd][\w\u00c0-\u017f'-]+"
+    r"|\b(?:partout|everywhere|nationwide|worldwide)\b")
+RULE_VERB_RE = re.compile(
+    r"\b(?:se\s+pai(?:e|ent)|se\s+pay(?:e|ent)|co[uû]te(?:nt)?|est\s+factur[ée]e?s?|sont\s+factur[ée]e?s"
+    r"|est\s+tax[ée]e?|sont\s+tax[ée]e?s|s['\u2019]appliquen?t?|n['\u2019]existen?t?\s+pas"
+    r"|n['\u2019](?:est|sont)\s+pas\s+(?:disponibles?|propos[ée]e?s?|vendue?s?)"
+    r"|is\s+(?:billed|priced|charged|taxed|sold)|are\s+(?:billed|priced|charged|taxed|sold)"
+    r"|costs?\s+(?:about\s+|around\s+|roughly\s+)?[$€£\d]|(?:is|are)n['\u2019]?t\s+(?:available|offered|sold)"
+    r"|(?:is|are)\s+not\s+(?:available|offered|sold)|(?:does|do)\s*n['\u2019]?o?t\s+exist)", re.I)
+SAMPLE_RE = re.compile(
+    r"\b(?:sur|dans|depuis)\s+(?:ton|ta|tes|mon|ma|mes|son|sa|ses|le|la|ce|cet|cette|leur|votre|notre)\s+"
+    r"(?:compte|page|profil|t[ée]l[ée]phone|navigateur|facture|relev[ée])"
+    r"|\bchez\s+(?:toi|moi|elle|lui|eux|vous|[A-Z]\w+)|\bon\s+(?:your|my|his|her|this|that|the|their)\s+"
+    r"(?:account|page|profile|phone|browser|invoice)|\b(?:d['\u2019]apr[eè]s|selon|according\s+to|per)\b"
+    r"|\b(?:lu|lue|lus|vu|vue|vus|read|seen|shown|invoices?|factures?|receipts?|re[cç]us?)\b"
+    r"|\b(?:probablement|peut-[eê]tre|sans\s+doute|semble|semblent|a\s+priori|[aà]\s+v[ée]rifier"
+    r"|probably|likely|maybe|perhaps|seems?|to\s+be\s+checked)\b", re.I)
+PUBLISHED_TOOLS = {"WebSearch", "WebFetch"} | ANY_PROOF_TOOLS
+
+
+def place_rules(final_text):
+    """The sentences of the final text that state a rule for a whole place with no sample and no
+    hedge (quoted lines and code removed)."""
+    text = CODE_RE.sub(" ", QUOTE_LINE_RE.sub(" ", final_text or ""))
+    out = []
+    for sent in SENTENCE_SPLIT.split(text):
+        s = sent.strip()
+        if not s or s.endswith("?") or s.startswith(("{", "[")):
+            continue
+        if PLACE_RE.search(s) and RULE_VERB_RE.search(s) and not SAMPLE_RE.search(s) \
+                and not UNCHECKED_RE.search(s):
+            out.append(" ".join(s.split())[:160])
+    return out
+
+
+def place_rules_unsourced(calls, final_text):
+    """The place rules of the final text when the turn read no published source, else []."""
+    names = {n for n, _ in calls}
+    if names & PUBLISHED_TOOLS:
+        return []
+    return place_rules(final_text)
+
+
+PLACE_REASON = ("This answer states a rule for a whole place (\"{}\") and this turn read no "
+                "published source. A price, a currency, a tax or an availability read on one "
+                "account, page or device is that sample's state, never the place's rule. Either "
+                "check the rule now (WebSearch or WebFetch of the provider's own page) and answer "
+                "from it, or scope the sentence to what was read (\"sur ton compte\", \"on this "
+                "account\") or say it is not verified. (claim-gate)")
+
+
 def claims_without_receipt(text, cfg=None):
     """The door ledger's replay: would this text still claim something (receipts unknown)."""
     return bool(claims_in(text, cfg))
@@ -470,6 +529,15 @@ def on_stop():
         trace.witness("stop_claim_gate", "Stop", "doubt_answered_unread", payload)
         print(trace.stop_block(DOUBT_REASON.format(doubt), payload, final))
         return 0
+    rules = place_rules_unsourced(calls, final)
+    if rules:
+        key = "place: " + rules[0][:60]
+        if not trace.chain_should_block(HOOK, payload, key):
+            print(trace.cap_message(HOOK, key))
+            return 0
+        trace.witness("stop_claim_gate", "Stop", "place_rule_unsourced", payload)
+        print(trace.stop_block(PLACE_REASON.format(rules[0]), payload, final))
+        return 0
     claims = claims_in(final, cfg)
     if not claims:
         trace.chain_clear(HOOK, payload)
@@ -495,6 +563,10 @@ def check(path):
     doubt = doubt_unchecked(last_user_text(rows), turn_calls(rows), final)
     if doubt:
         print(json.dumps({"doubt": doubt}, ensure_ascii=False))
+        return 0
+    rules = place_rules_unsourced(turn_calls(rows), final)
+    if rules:
+        print(json.dumps({"place_rule": rules}, ensure_ascii=False))
         return 0
     missing = judge_turn(final, turn_calls(rows), cfg)
     print(json.dumps(missing, ensure_ascii=False) if missing else "no unproven claim")

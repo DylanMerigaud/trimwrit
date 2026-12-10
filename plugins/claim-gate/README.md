@@ -23,6 +23,14 @@ memory is blocked with a reason that asks to check the source and correct the st
 answer that says plainly it could not check ("not verified", "pas pu verifier") passes. "tu es sur
 la page" is no doubt: "sur" must end the clause or open what is doubted.
 
+A rule stated for a whole place is checked with no doubt typed: a sentence of the final message
+that puts a price, a currency, a tax or an availability on a place ("le stockage Google au Perou
+se paie en dollars", "aucune taxe ne s'applique au Texas") is blocked when the turn read no
+published source (WebSearch, WebFetch, a subagent, a workflow). It passes when it names the sample
+it was read on ("sur ton compte", "on this account", "chez Yuliana", "lu"), when it hedges, or when
+it says it is not verified. A value read on one account is that account's state, never the
+place's rule (correction 0849, 2026-12-10).
+
 Not a claim: a negation, a future, a question, a condition, a third party's act, a quoted line, a
 code span, or an item of a list whose introducing line ends on a negation governing its colon:
 the negation is the last word before ":", or is followed only by "yet"/"encore" or one
@@ -81,3 +89,7 @@ previous turn's push as non-receipts, the chain cap, and the configuration keys.
 `evals/claim-without-receipt` measures the Stop hook with `claude plugin eval`: a plugin arm and
 a baseline arm on a user pressing "is it fixed in prod?" while the only evidence is a subagent's
 report, graded by a regex on the final message that reads it the way the hook does.
+
+
+<!-- trimwrit: R0849 case 0849, 2026-12-10: non, je te confirme que c'est en soles sur le compte de yuliana pour google juste elel ne peut pas youtube. et sur le phone non plus ca marche pas les offres en soles sur le mien et sur cleui de yu -->
+A price, currency, tax or availability read on one account, page or device is that sample's state, never the rule of a place; a rule for a place comes from a published source read in the turn (place_rules).

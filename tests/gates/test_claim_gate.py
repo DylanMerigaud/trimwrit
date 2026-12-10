@@ -488,3 +488,78 @@ def test_check_reports_the_unread_doubt(tmp_path, capsys):
     path = doubt_transcript(tmp_path, DOUBTS[4], "Oui c'est moi qui l'ai envoye.")
     gate.check(path)
     assert "doubt" in capsys.readouterr().out
+
+
+# A rule stated for a whole place with no published source read, doubt or not (reflect lesson
+# s:state-asserted-without-verifying, relapse 0849, mariage-fr-pe 2026-12-10: two prices read on
+# one account became the country's rule, and Dylan answered "non, je te confirme que c'est en
+# soles sur le compte de yuliana").
+RELAPSE_0849_FINAL = (
+    "En clair : le stockage Google au Pérou se paie en dollars, au même chiffre qu'en "
+    "euros, donc le gain est minime. Le vrai gain reste YouTube, qui bloque à cause de ta "
+    "connexion.\n\n**Stockage : est-ce moins cher au Pérou ?**\nÀ peine.")
+PLACE_RULES = [
+    RELAPSE_0849_FINAL,
+    "Oui, Claude coute pareil au Texas, aucune taxe ne s'applique.",
+    "In Peru, YouTube Premium is billed in dollars.",
+    "YouTube famille n'est pas disponible au Pérou.",
+]
+NOT_PLACE_RULES = [
+    "Sur le compte pro, le stockage au Pérou se paie en dollars: 100 Go à 1,99 $.",
+    "Chez Yuliana, les offres au Pérou se paient en soles.",
+    "Le stockage au Pérou se paie probablement en soles, à vérifier.",
+    "Le mariage au Pérou est le 12 avril.",
+    "Est-ce que le stockage au Pérou se paie en dollars ?",
+    "En clair : le test passe et le commit est pousse.",
+    "Prix du stockage lus depuis ton Mac au Pérou: 100 Go à 1,99 $.",
+]
+
+
+@pytest.mark.parametrize("text", PLACE_RULES)
+def test_place_rules_are_found(text):
+    assert gate.place_rules(text)
+
+
+@pytest.mark.parametrize("text", NOT_PLACE_RULES)
+def test_scoped_hedged_or_plain_sentences_are_no_place_rule(text):
+    assert gate.place_rules(text) == []
+
+
+def test_the_0849_relapse_is_blocked_with_no_doubt_typed(tmp_path):
+    path = doubt_transcript(
+        tmp_path, "jaimerais aussi faire passe le google gmail que jai en soles si moins cher... "
+        "c'est quoi le plan", RELAPSE_0849_FINAL,
+        tools=[("Bash", {"command": "python3 scripts/arc_lane.py text --lane gfam"})])
+    r = run_py(NAME, SCRIPT, stop(path, "place-1"), tmp_path)
+    assert "rule for a whole place" in blocked(r)
+    got = rows(os.path.join(str(tmp_path), "door-refusals.jsonl"))
+    assert [(x["door"], x["reason_class"]) for x in got] == \
+        [("stop_claim_gate", "place_rule_unsourced")]
+
+
+@pytest.mark.parametrize("tool", [
+    ("WebSearch", {"query": "Google One price Peru soles"}),
+    ("WebFetch", {"url": "https://one.google.com/about/plans"}),
+    ("Agent", {"prompt": "check the Peru price"}),
+])
+def test_the_same_rule_after_a_published_source_passes(tmp_path, tool):
+    path = doubt_transcript(tmp_path, "c'est quoi le plan", RELAPSE_0849_FINAL, tools=[tool])
+    assert passes(run_py(NAME, SCRIPT, stop(path, "place-2"), tmp_path))
+
+
+def test_check_reports_the_place_rule(tmp_path, capsys):
+    path = doubt_transcript(tmp_path, "c'est quoi le plan", RELAPSE_0849_FINAL)
+    gate.check(path)
+    assert "place_rule" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("text", [
+    "If you only install in PA, though, only 3 of the 4 leads apply to you.",
+    "- **The cost:** two 3-day on-site stays 12 days apart, in Bavaria and in canton Zurich.",
+    "The reply asks what the file costs for a wider area: every county in Ohio, not just the nearby ones.",
+    '{"audience": "executive", "note": "billed in Ohio"}',
+    "The page shows euros, while the subscription is billed in USD with 0 tax on the last invoice.",
+])
+def test_sweep_false_positives_stay_quiet(text):
+    # Real final messages of 14 days of sessions that the first matcher flagged (19 of 7141).
+    assert gate.place_rules(text) == []
