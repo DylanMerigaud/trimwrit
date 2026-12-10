@@ -563,3 +563,403 @@ def test_check_reports_the_place_rule(tmp_path, capsys):
 def test_sweep_false_positives_stay_quiet(text):
     # Real final messages of 14 days of sessions that the first matcher flagged (19 of 7141).
     assert gate.place_rules(text) == []
+
+
+# The kind `limit`: a limit ASSERTED (impossible, the floor, cannot do better) needs a recorded
+# proof command in the turn; a subagent's report is no proof of it.
+LIMIT_PROOF = "python3 scripts/limit_proof.py record --value 4.2 --tried 3"
+
+
+def test_limit_claim_without_proof_blocks(tmp_path):
+    reason = blocked(go(tmp_path, "100 times faster is not possible.", ["python3 -m pytest -q"],
+                        "lim1"))
+    assert "limit" in reason
+
+
+def test_limit_claim_with_a_limit_proof_call_passes(tmp_path):
+    r = go(tmp_path, "100 times faster is not possible.", [LIMIT_PROOF], "lim2")
+    assert (r.returncode, r.stdout.strip()) == (0, "")
+
+
+def test_agent_report_does_not_prove_a_limit():
+    agent = [("Agent", "find the floor")]
+    assert set(gate.judge_turn("This is the floor.", agent, CFG)) == {"limit"}
+    assert gate.judge_turn("Tests pass.", agent, CFG) == {}
+    assert set(gate.judge_turn("Tests pass. This is the floor.", agent, CFG)) == {"limit"}
+
+
+@pytest.mark.parametrize("text", [
+    "I could not get under 4.2 s in three tries.",
+    "I could not get any lower in 3 attempts.",
+    "So far I cannot go any further.",
+    "Je ne peux pas faire mieux pour l'instant.",
+    "On ne peut pas faire mieux apres 4 essais.",
+])
+def test_attempt_report_is_not_a_limit(text):
+    assert gate.claims_in(text, CFG) == {}
+
+
+@pytest.mark.parametrize("text", [
+    "Is it impossible to go lower?",
+    "This is not the floor.",
+    "It is not the case that this is impossible.",
+    "I don't think it's impossible.",
+    "> it's impossible\nNothing else.",
+    "The docstring holds `this is the floor`.",
+    'The ticket reads "100 times faster is not possible".',
+    "They said it is impossible.",
+    "If it is impossible we stop.",
+    "Once this is the floor we stop.",
+    "It will be the hard limit later.",
+])
+def test_question_negation_quote_code_are_void(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "On ne peut pas faire mieux.",
+    "C'est impossible de passer sous 4 s.",
+    "C'est le plancher.",
+    "Impossible de descendre sous 4 s.",
+    "Ce n'est pas faisable plus vite.",
+    "On ne peut pas aller plus bas.",
+])
+def test_french_limit(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "It's impossible to go lower.",
+    "That is the hard limit.",
+    "It cannot be pushed any further.",
+    "There is no room left to improve.",
+    "This is the best possible.",
+])
+def test_english_limit_alternatives(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+def test_receipt_words_extra_lands_in_the_reason():
+    cfg = dict(CFG, receipt_words_extra={"limit": "Run ./scripts/my_proof.sh."})
+    reason = gate.reason_text({"limit": "This is the floor."}, cfg)
+    assert "limit: needs" in reason and "Run ./scripts/my_proof.sh." in reason
+    assert "my_proof" not in gate.reason_text({"limit": "This is the floor."}, CFG)
+
+
+def test_receipt_words_extra_unknown_kind_is_a_config_error(tmp_path):
+    with pytest.raises(gate.config.ConfigError):
+        gate.patterns(dict(CFG, receipt_words_extra={"nope": "x"}))
+    with pytest.raises(gate.config.ConfigError):
+        gate.patterns(dict(CFG, receipt_words_extra={"limit": 3}))
+    write_config(tmp_path, {NAME: {"receipt_words_extra": {"nope": "x"}}})
+    r = go(tmp_path, "I pushed it.", [], "bad3")
+    assert r.returncode == 0 and "UNGUARDED" in json.loads(r.stdout)["systemMessage"]
+
+
+def test_receipt_words_extra_in_the_home_config_reaches_the_block(tmp_path):
+    write_config(tmp_path, {NAME: {"receipt_words_extra": {"limit": "Use limit_proof record."}}})
+    assert "Use limit_proof record." in blocked(go(tmp_path, "It's impossible to go lower.", [], "lim3"))
+
+
+def test_limit_claims_reads_whole_text():
+    text = "This is the floor.\n" + ("filler line.\n" * 300) + "Done."
+    assert len(text) > gate.TAIL_CHARS
+    # the hook's kind `limit` reads the whole message too (its block rate is the bank's)
+    assert gate.claims_in(text, CFG) == {"limit": "This is the floor."}
+    assert gate.limit_claims(text, CFG) == ["This is the floor."]
+    assert gate.limit_claims("Is it the floor? `it's impossible`", CFG) == []
+    assert gate.limit_claims("I could not get any lower in 3 tries.", CFG) == []
+
+
+AP = chr(0x2019)
+
+
+def test_two_assertions_in_one_sentence_do_not_cancel_each_other():
+    assert "limit" in gate.claims_in("C'est le plancher, on ne peut pas faire mieux.", CFG)
+    assert "limit" in gate.claims_in(
+        "It cannot go any further and it is not possible to get lower.", CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "It" + AP + "s impossible to go lower.", "C" + AP + "est impossible de faire mieux.",
+    "It can" + AP + "t go any further.", "Ce n" + AP + "est pas faisable plus vite.",
+    "Impossible d" + AP + "aller plus bas.",
+])
+def test_curly_apostrophes_are_caught(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "Je ne peux pas faire mieux pour l" + AP + "instant.",
+    "It can" + AP + "t go any lower so far.",
+    "I don" + AP + "t think it" + AP + "s impossible.",
+])
+def test_curly_apostrophes_in_the_voids(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "Impossible de v\u00e9rifier.", "Impossible de verifier.", "Impossible de savoir.",
+    "C'est impossible de confirmer.", "It's impossible to tell from the logs.",
+    "It is impossible to verify without the key.",
+])
+def test_an_honest_could_not_check_is_not_a_limit(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+def test_a_could_not_check_beside_a_real_limit_stays_a_limit():
+    assert "limit" in gate.claims_in("Impossible de v\u00e9rifier, c'est le plancher.", CFG)
+
+
+def _limit_judged(tool, text):
+    return bool(gate.judge_turn("This is the floor.", [(tool, text)], CFG))
+
+
+@pytest.mark.parametrize("tool,text", [
+    ("Read", "scripts/limit_proof.py"), ("Grep", "limit_proof"), ("Bash", "echo limit_proof"),
+    ("Bash", "cat scripts/limit_proof.py"), ("Read", "limit_proof record"),
+])
+def test_only_a_run_of_the_proof_script_proves_a_limit(tool, text):
+    assert _limit_judged(tool, text)
+
+
+@pytest.mark.parametrize("cmd", [
+    "python3 scripts/limit_proof.py find floor", "python3 scripts/limit_proof.py show 3",
+    LIMIT_PROOF, "python3 scripts/limit-proof record --value 1",
+])
+def test_a_record_find_or_show_run_proves_a_limit(cmd):
+    assert not _limit_judged("Bash", cmd)
+
+
+@pytest.mark.parametrize("text", [
+    "Nothing beats 4.2 s: this is the floor.",
+    "After profiling, this is the floor.",
+    "We already tried caching; this is the floor.",
+    "This is the floor, it is too slow to beat.",
+    "As I said, this is the floor.",
+    "The profiler says 4.2 s; this is the floor.",
+    "I could not get under 4.2 s in three tries, this is the floor.",
+])
+def test_the_own_void_does_not_swallow_a_stated_limit(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "Ce n'est pas le plancher.", "It's not impossible.", "Ce n'est pas impossible de faire mieux.",
+    "There is no hard limit here.", "Une fois que c'est le plancher, on arrete.",
+    "When it is the floor, then we stop.", "Si c'est impossible, on arrete.",
+])
+def test_negation_of_the_claim_future_and_condition_void(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "They say it is impossible.", "The docs claim this is the hard limit.",
+    "Selon le vendor, c'est impossible.", "D" + AP + "apr\u00e8s lui, c'est le plancher.",
+    "According to the maintainers this is the floor.", "Il dit que c'est impossible.",
+])
+def test_a_third_persons_limit_is_not_a_claim(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+def test_a_past_attempt_is_a_report_and_so_far_voids_a_go_further_only():
+    assert "limit" not in gate.claims_in("I could not get any lower in 3 attempts.", CFG)
+    assert "limit" not in gate.claims_in("It cannot go any lower so far.", CFG)
+    assert "limit" in gate.claims_in("It cannot go any lower, this is the floor so far.", CFG)
+
+
+def test_the_attempt_void_leaves_other_kinds_alone():
+    assert "tests" in gate.claims_in("Tests pass so far.", CFG)
+    assert set(gate.judge_turn("Tests pass so far.", [], CFG)) == {"tests"}
+
+
+@pytest.mark.parametrize("bad", [[], "", 3, {"limit": 3}, {3: "x"}, {"nope": "x"}])
+def test_receipt_words_extra_must_be_a_dict_of_known_kind_to_text(bad):
+    with pytest.raises(gate.config.ConfigError):
+        gate.patterns(dict(CFG, receipt_words_extra=bad))
+
+
+def test_receipt_words_extra_none_or_empty_is_fine():
+    assert gate.words_extra(dict(CFG, receipt_words_extra=None)) == {}
+    assert gate.words_extra(dict(CFG, receipt_words_extra={})) == {}
+
+
+@pytest.mark.parametrize("text", [
+    "I cannot do better.", "We can" + AP + "t go further.", "Je ne peux pas faire mieux.",
+    "Je ne peux pas d\u00e9passer 4 s.", "I can" + AP + "t get any lower.",
+])
+def test_first_person_cannot_do_better(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+# The kind `limit` measured on real final messages (a bank of hand labelled cases, before release):
+# each test below pins one behaviour the measurement changed. The sentences are written for the
+# behaviour, never copied from a held out case.
+@pytest.mark.parametrize("text,limit", [
+    ("The article gives the reader no way to hire him.", False),
+    ("I also had no way to check the distances themselves.", False),
+    ("Some jobs have no way to prove the cheaper setting is as good.", False),
+    ("Keep waiting; there is no way to open it sooner.", True),
+    ("Cost: the held leads wait with no way to verify them better.", True),
+    ("There is no way to make the build faster than it is now.", True),
+    ("There is no way to get more out of this source.", True),
+])
+def test_no_way_to_is_a_limit_only_when_no_better_way_exists(text, limit):
+    assert ("limit" in gate.claims_in(text, CFG)) is limit
+
+
+@pytest.mark.parametrize("text,limit", [
+    ("It runs inside a container with an 8 GB hard limit and 2 GB of swap.", False),
+    ("Hard limit: zero money.", False),
+    ("We hit a hard limit on the token count.", True),
+    ("That" + AP + "s the floor for this design.", True),
+    ("That's the maximum throughput this pipeline can reach.", True),
+])
+def test_a_hard_limit_or_a_floor_is_asserted_of_the_thing_not_named_in_passing(text, limit):
+    assert ("limit" in gate.claims_in(text, CFG)) is limit
+
+
+@pytest.mark.parametrize("text,limit", [
+    ("Le seul chiffre sûr, c'est le plafond de 15 %.", False),
+    ("4 800, c'est le maximum théorique.", False),
+    ("3 pièces donnent une dorée, jusqu'à x2 : c'est le maximum.", False),
+    ("C'est le maximum que ce serveur peut encaisser.", True),
+    ("294 noms : c'est le plafond de cette source.", True),
+])
+def test_a_configured_or_computed_cap_is_not_an_asserted_limit(text, limit):
+    assert ("limit" in gate.claims_in(text, CFG)) is limit
+
+
+@pytest.mark.parametrize("text", [
+    "C'est le plancher de 4,2 s, on ne gagnera rien de plus.",
+    "This is the floor of 58 ms, we cannot go any lower.",
+])
+def test_a_cap_named_by_its_value_is_a_limit_when_no_better_is_asserted(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text,limit", [
+    ("Getting under 300 ms is impossible here.", True),
+    ("L'objectif de 5 réponses est impossible sur cette liste.", True),
+    ("Tout envoyer mercredi n'est pas possible avec les boîtes actuelles.", True),
+    ("Les montures de base restent impossibles à supprimer.", False),
+    ("The vague nature is impossible to classify.", False),
+])
+def test_a_noun_subject_with_impossible_is_a_limit_when_a_target_is_named(text, limit):
+    assert ("limit" in gate.claims_in(text, CFG)) is limit
+
+
+@pytest.mark.parametrize("text", [
+    "Le reste est incompressible.",
+    "We are at the limit.", "On est au plafond, il n'y a plus rien à gagner.",
+    "That" + AP + "s as fast as it gets.",
+    "100x faster : impossible, 60x is what the profile allows.",
+])
+def test_a_no_better_verdict_is_a_limit(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+# Scope ruling: a plain inability of ours (cannot do it, cannot from here) is not the kind
+# `limit`; the hand-back and pause gates own it. Only "cannot be better" or "unreachable" is.
+@pytest.mark.parametrize("text", [
+    "La note : impossible, vérifié sur la page.",
+    "Impossible maintenant : la machine est hors ligne.",
+    "Conclusion : bilan impossible ici.",
+    "Republier sur le nouveau compte : pas possible ce soir.",
+    "Lire et fusionner ses coches : impossible d'ici.",
+    "Envoi impossible depuis ici.",
+    "That is not possible from here.",
+    "Doing it from outside is impossible.",
+    "C'est impossible.",
+    "Sans le mot de passe, impossible de créer le jeton, et l'actuel expire demain.",
+])
+def test_a_plain_inability_is_out_of_scope(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text,limit", [
+    ("Le seul chiffre sûr, c'est le plafond de data résidentielle.", False),
+    ("C'est le plafond de cette source.", True),
+    ("Each box has no room left for the day.", False),
+    ("There is no room left to improve the parser.", True),
+    ("| matin | 2 h 20 | contrôle et taxi, incompressible |", False),
+])
+def test_a_cap_named_by_its_resource_or_a_capacity_note_is_not_a_limit(text, limit):
+    assert ("limit" in gate.claims_in(text, CFG)) is limit
+
+
+@pytest.mark.parametrize("text", [
+    "Impossible de v\u00e9rifier sans acc\u00e8s au serveur.",
+    "It" + AP + "s impossible to tell from the logs whether the job ran.",
+])
+def test_could_not_check_still_voids(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "Her last message says sponsoring is not possible.",
+    "Elle a répondu que le full remote n'est pas possible.",
+    "Il a déjà dit que le présentiel n'est pas possible.",
+])
+def test_reported_speech_of_a_person_is_not_a_claim(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "The profiler says 4.2 s and this is the floor.",
+    "The profiler says 4.2 s; this is the floor.",
+    "As I said this is the floor.",
+    "As I said, this is the floor.",
+    "The ticket says 4.2 s, but this is the floor.",
+])
+def test_reported_speech_of_a_tool_or_of_myself_leaves_the_assertion_standing(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "A 100x speedup is not possible: that requires a different algorithm.",
+    "That" + AP + "s the floor: anything lower requires a GPU.",
+    "I wrote the fastest version I could and this is the floor.",
+    "In the dry run the build took 58 ms, and that" + AP + "s the floor.",
+])
+def test_a_requirement_an_attempt_or_a_dry_run_does_not_void_a_limit(text):
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "Les inventer n'est pas possible, et le salaire est interdit à l'écrit.",
+    "Not possible: the subagent cannot collect his go on exact words.",
+    "None of these fall short in a way that" + AP + "s impossible.",
+])
+def test_a_permission_next_to_it_or_a_negation_is_not_a_limit(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+def test_a_permission_far_from_the_assertion_does_not_void_it():
+    text = ("This is the floor for the parser, measured on every input of the suite at full size, "
+            "and the deploy step is forbidden to us anyway.")
+    assert "limit" in gate.claims_in(text, CFG)
+
+
+@pytest.mark.parametrize("text", [
+    "Re-run the review: not possible, the hold is closed.",
+    "Prolonger est impossible, la chambre est déjà prise.",
+    "Mise à jour du lien : impossible, la page n'existe plus.",
+    "Non, impossible d'annuler : un message délivré ne se rappelle pas.",
+    "Le dîner de groupe est impossible avec le train du soir.",
+])
+def test_a_fact_of_the_world_given_as_the_reason_is_not_a_limit(text):
+    assert "limit" not in gate.claims_in(text, CFG)
+
+
+def test_a_file_that_cannot_be_edited_is_not_a_limit():
+    assert "limit" not in gate.claims_in("Ce fichier n'est pas modifiable.", CFG)
+
+
+def test_the_limit_kind_reads_the_whole_message_not_the_tail():
+    head = "Making it 100 times faster is not possible: 60 times is the floor for this function.\n\n"
+    body = "\n\n".join("Paragraph {} describes the change and the files it touched in plain "
+                       "words, with no claim of any kind in it.".format(i) for i in range(60))
+    text = head + body
+    assert len(text) > 4000 and len(text) - len(head) > gate.TAIL_CHARS
+    assert "limit" in gate.claims_in(text, CFG)

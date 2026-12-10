@@ -2,8 +2,8 @@
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "claim-gate",
   "displayName": "claim-gate",
-  "description": "Refuses to end a turn whose final message claims a gesture done (pushed, merged, sent, deployed, tests pass, verified) with no tool result in the same turn that proves it.",
-  "version": "0.4.0",
+  "description": "Refuses to end a turn whose final message claims a gesture done (pushed, merged, sent, deployed, tests pass, verified) or asserts a limit (impossible, the floor, cannot do better) with no tool result in the same turn that proves it.",
+  "version": "0.5.0",
   "author": {
     "name": "Dylan Merigaud",
     "url": "https://github.com/DylanMerigaud"

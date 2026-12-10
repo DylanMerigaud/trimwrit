@@ -6,7 +6,8 @@ against reality ("sent", "pushed", "merged", "deployed", "verified", "tests pass
 nothing in the turn that did or checked it). The sentence about verifying before claiming is
 read, approved and negotiated away at the moment it would cost something; a Stop hook runs.
 
-What it checks: the final assistant text (its last TAIL_CHARS, quoted lines removed), for a first
+What it checks: the final assistant text (its last TAIL_CHARS, all of it for the kind `limit`,
+quoted lines removed), for a first
 person or status claim of a gesture done, English and French:
     pushed    "I pushed", "pushed to main", "j'ai pousse", "est merge", "merged"
     sent      "I sent", "sent it", "j'ai envoye", "est envoye"
@@ -18,7 +19,10 @@ needs a tool call of its kind whose result is not an error (push: git push, gh p
 of the remote such as git branch -r --contains or git log origin/main; sent:
 a send command or a send tool; deployed: vercel, deploy, launchctl; tests: pytest, vitest, go
 test; verified: any Bash, Read, Grep, Glob or MCP read). A subagent or a workflow that ran in the
-turn counts for every kind: its report is the receipt. No receipt: the stop is blocked and the
+turn counts for every kind but `limit`: its report is the receipt. A limit asserted ("not possible",
+"this is the floor", "on ne peut pas faire mieux") needs a command matching `limit_proof` in the
+turn (the recorded proof), never a subagent's report; an attempt report ("in three tries", "so
+far") is no limit. No receipt: the stop is blocked and the
 reason names the claim, the receipt its kind accepts, and the receipt command an earlier turn ran
 (to run again now), so the next attempt passes instead of looping into the chain cap.
 
@@ -27,8 +31,9 @@ question, a condition ("once merged"), a third party's act ("they sent"), and th
 quoted line or backticks.
 
 Configuration (section `claim-gate` of trimwrit-gates.json): `claims_extra` and `receipts_extra`
-map a kind to extra regex alternatives, `void_extra` adds void markers, `reason_suffix` is
-appended to the refusal. A crash or a timeout lets the turn end and is reported loudly; no
+map a kind to extra regex alternatives, `void_extra` adds void markers, `receipt_words_extra`
+maps a kind to text appended to what its receipt is said to be, `reason_suffix` is appended to
+the refusal. A crash or a timeout lets the turn end and is reported loudly; no
 environment variable and no configuration key turns the gate off.
 
 Outputs:
@@ -81,9 +86,143 @@ CLAIM_SRC = {
         SUBJ + r"(?:verified|checked|confirmed|v[ée]rifi[ée]|constat[ée])"
         r"|\b(?:is|are|was)\s+(?:now\s+)?(?:verified|confirmed)\b|\b(?:est|sont)\s+(?:bien\s+)?v[ée]rifi[ée]s?\b"
         r"|\bverified\b(?:\s+(?:with|by|on|against))"),
+    # An ASSERTION that no better exists (the two families below, joined).
+    "limit": None,
 }
 CLAIM_FLAGS = {"pushed": re.I | re.M, "sent": re.I | re.M, "deployed": re.I | re.M,
-               "tests": re.I, "verified": re.I | re.M}
+               "tests": re.I, "verified": re.I | re.M, "limit": re.I | re.M}
+
+# The kind `limit`. An IDENTITY assertion says what the thing is ("is the floor", "is not
+# possible"); a GO-FURTHER assertion says what the author cannot do ("cannot go any further"). A
+# past tense attempt ("could not get under 4.2 s") is a report, not an assertion, so it is in
+# neither. Every apostrophe accepts the curly one.
+# A cap named by its value ("the floor of 5", "le plafond de 15 %") describes a setting, unless the
+# same sentence goes on to say nothing better is possible ("c'est le plancher de 4,2 s, on ne
+# gagnera rien de plus").
+_NOBETTER_AHEAD = (r"(?![^.;!?\n]*\b(?:on\s+ne\s+(?:peut|pourra|gagnera)|rien\s+de\s+plus|plus\s+rien"
+                   r"|nothing\s+(?:more|further)|no\s+further|can(?:not|['’]t)\s+(?:go|get|do|be)"
+                   r"|ne\s+peu[tx]\s+pas))")
+# The kind covers the reel's sense only: a result cannot be BETTER, or a target is unreachable. A
+# plain inability ("impossible from here", "cannot do X") is out of scope: the hand-back and pause
+# gates own it. So the patterns come in two tiers. A STRONG assertion is a limit by its words
+# alone (the floor, the ceiling, the maximum, the best possible, cannot go further, on ne peut pas
+# faire mieux). A WEAK one (impossible, not possible, pas possible, not feasible) is a limit only
+# when its sentence names what cannot be bettered or reached (LIMIT_BETTER_CUE_RE: a comparative,
+# a multiplier, a target, "as planned", the current means).
+LIMIT_STRONG_SRC = (
+    r"\b(?:is|are)\s+not\s+achievable\b|\bpas\s+atteignables?\b"
+    r"|\b(?:this|that|it)(?:['’]s|\s+is)\s+the\s+(?:floor|ceiling|limit|maximum|minimum|"
+    r"best\s+(?:possible|achievable))\b(?!\s+of\s+\d" + _NOBETTER_AHEAD + r")"
+    # a bare "8 GB hard limit" or a "Hard limits" heading describes a cap; saying the thing IS one
+    # (or that we hit one) is the assertion
+    r"|\b(?:this|that|it)(?:['’]s|\s+is)\s+(?:a|the)\s+hard\s+(?:limit|floor|ceiling)\b"
+    r"|\b(?:hit|reached)\s+(?:a|the)\s+hard\s+(?:limit|floor|ceiling)\b"
+    # "c'est le maximum" mostly reads a rule's top value ("jusqu'a x2 : c'est le maximum"); "le
+    # plafond de 15 %", "le plafond de data" or "le maximum theorique" name a cap by its value or
+    # its resource, a setting; "le plafond de cette source", "du marche" assert one
+    r"|\bc['’]est\s+le\s+(?:plancher|plafond)\b"
+    r"(?!\s+(?:de|d['’])\s*\d" + _NOBETTER_AHEAD + r"|\s+th[ée]orique"
+    r"|\s+(?:de|d['’])\s*(?!(?:cette|ce|cet|ces|la|le|les|notre|nos|l['’])\b)[^\W\d])"
+    r"|\b(?:est|sont|reste|restent|is|are)\s+incompressibles?\b"
+    # first person at the limit, and the idioms of a ceiling
+    r"|\b(?:we\s+are|we['’]re|on\s+est|nous\s+sommes)\s+(?:at|au)\s+(?:the\s+)?(?:limit|floor|"
+    r"ceiling|maximum|plafond|plancher)\b"
+    r"|\bas\s+(?:fast|good|low|small|short|cheap|far)\s+as\s+it\s+gets\b"
+    r"|\bc['’]est\s+le\s+maximum\s+(?:que|qu['’])")
+LIMIT_WEAK_SRC = (
+    r"\b(?:it|this|that)(?:['’]s|\s+is)\s+(?:not\s+possible|impossible)\b"
+    r"|\b(?:is|are)\s+not\s+(?:possible|feasible)\b"
+    r"|\bc['’]est\s+impossible\b"
+    r"|\b(?:n['’]est|ne\s+sont)\s+pas\s+(?:possible|faisable)s?\b"
+    r"|\bimpossible\s+(?:de|d['’])"
+    # a noun subject: "l'objectif de 5 est impossible"; "is impossible to classify" describes a
+    # property
+    r"|\b(?:is|are|est|sont|reste|restent)\s+(?:still\s+|toujours\s+)?impossibles?\b"
+    r"(?!\s+(?:to|[àa])\b)"
+    # impossibility as a verdict: a label, a table cell, a conclusion
+    r"|(?:^[\W_]*|[:|(][\s*_]*|\bdonc\s+|\bso\s+)(?:impossible|pas\s+possible|not\s+possible)\b"
+    r"(?!\s+(?:de|d['’]|to|[àa])\b)")
+LIMIT_BETTER_CUE_RE = re.compile(
+    r"\b(?:faster|slower|lower|higher|better|further|sooner|cheaper|smaller|shorter|below|under"
+    r"|beyond|speed\s*up|speedup|reduce|improve|objecti(?:f|ve)s?|target|goal|cible"
+    r"|mieux|sous|plus\s+(?:vite|bas|haut|loin|rapide|court|petit)|r[ée]duire"
+    r"|acc[ée]l[ée]rer|as\s+planned|telle?s?\s+que\s+pr[ée]vu\w*|current)\b"
+    # the current means: "avec les boites actuelles" (not "l'actuel", a noun)
+    r"|(?<=\w\s)actuel(?:le)?s?\b"
+    r"|\b\d+\s*(?:x|fois|times)\b", re.I)
+LIMIT_IDENTITY_SRC = LIMIT_STRONG_SRC + "|" + LIMIT_WEAK_SRC
+LIMIT_GOFURTHER_SRC = (
+    r"\bcan(?:not|['’]t)\s+(?:be\s+)?(?:go|get|do|made|pushed|improved|reduced|optimi[sz]ed)"
+    r"\s+(?:any\s+)?(?:further|lower|higher|faster|better|more)\b"
+    r"|\b(?:I|we)\s+can(?:not|['’]t)\s+(?:do|go|get)\s+(?:any\s+)?(?:better|further|lower|"
+    r"higher|faster)\b"
+    # "no way to" alone mostly reads what a page or a tool lacks ("gives the reader no way to
+    # hire him"): the assertion is that no way to do it BETTER or MORE exists
+    r"|\bno\s+way\s+to\s+(?:\w+\s+){1,3}?(?:better|faster|sooner|further|lower|higher|cheaper|more)\b"
+    r"(?=\s*(?:[.,;:!?)]|than\b|out\s+of\b|from\b|$))"
+    r"|\bno\s+further\s+gain\s+(?:is\s+possible|left)\b"
+    r"|\bno\s+(?:more\s+)?room\s+(?:left\s+)?(?:for\s+(?:improvement|gains?)|to\s+(?:improve|gain|"
+    r"optimi[sz]e|go\s+(?:lower|further|faster)))\b"
+    r"|\bon\s+ne\s+peut\s+pas\s+(?:faire\s+mieux|aller\s+plus\s+(?:loin|bas|haut|vite)|"
+    r"descendre|d[ée]passer)\b"
+    r"|\bje\s+ne\s+peux\s+pas\s+(?:faire\s+mieux|aller\s+plus\s+(?:loin|bas|haut|vite)|"
+    r"descendre|d[eé]passer)\b")
+CLAIM_SRC["limit"] = LIMIT_IDENTITY_SRC + "|" + LIMIT_GOFURTHER_SRC
+LIMIT_IDENTITY_RE = re.compile(LIMIT_IDENTITY_SRC, re.I | re.M)
+LIMIT_STRONG_RE = re.compile(LIMIT_STRONG_SRC + "|" + LIMIT_GOFURTHER_SRC, re.I | re.M)
+
+# The kind `limit` has its OWN voids (the shared one holds "not", "after", "already", "too",
+# "nothing", which swallow real limits and are part of the assertions): a future or a condition, a
+# negation OF THE CLAIM, the words of a third person, an honest "could not check", and, for a
+# go-further assertion only, an attempt report.
+_COUNT = (r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|un|deux|trois|quatre|cinq|"
+          r"sept|huit|neuf|dix)")
+LIMIT_ATTEMPT_RE = re.compile(
+    r"\b(?:in|after|en|apr[eè]s)\s+" + _COUNT + r"\s+(?:tries|attempts|runs|essais|tentatives)\b"
+    r"|\bso\s+far\b|\bpour\s+l['\u2019]instant\b|\bjusqu['\u2019]ici\b", re.I)
+LIMIT_VOID_RE = re.compile(
+    r"\b(?:will|going\s+to|about\s+to|once|if|unless|until|should|would|sera|seront|va|vais|"
+    r"devra|si|une\s+fois\s+que)\b|['\u2019]ll\b|\bwhen\b.*\bthen\b|\bquand\b.*\balors\b", re.I)
+LIMIT_NEGATED_RE = re.compile(
+    r"\bnot\s+(?:impossible|the\s+(?:floor|ceiling|limit|maximum|minimum|best)|a\s+hard)\b"
+    r"|\bpas\s+(?:impossible|le\s+(?:plancher|plafond|maximum|minimum))\b"
+    r"|\bno\s+hard\s+(?:limit|floor|ceiling)\b|\bnot\s+the\s+case\b|\bnone\s+of\b"
+    r"|\b(?:don['\u2019]t|doesn['\u2019]t|do\s+not|does\s+not)\s+(?:think|believe)\b", re.I)
+# Reported speech: a third party PERSON reporting, then the assertion, with no clause break ("her
+# last message says sponsoring is not possible", "il a deja dit que ..."). "As I said this is the
+# floor" and "the profiler says 4.2 s and this is the floor" keep their own assertion.
+LIMIT_REPORTED_RE = re.compile(
+    r"\b(?:he|she|they|il|elle|ils|elles|his|her|their|the\s+(?:client|buyer|prospect|customer|"
+    r"recruiter|host|owner|candidate))\b[^;:,.]{0,40}?\b(?:says|said|wrote|replied|answered|told"
+    r"|a\s+(?:d[ée]j[aà]\s+)?(?:dit|r[ée]pondu|[ée]crit)"
+    r"|avait\s+(?:d[ée]j[aà]\s+)?dit)\b[^;:,]*$", re.I)
+# A permission, NEXT TO the assertion (LIMIT_RULE_SPAN characters on either side), not a limit of
+# the work: "the salary is forbidden in writing", "cannot collect his go".
+LIMIT_RULE_RE = re.compile(
+    r"\b(?:interdite?s?|forbidden|not\s+allowed|n['’]est\s+pas\s+autoris[ée]e?s?"
+    r"|(?:his|her|your|their|ton|son|leur)\s+(?:go|accord|approval|permission))\b", re.I)
+LIMIT_RULE_SPAN = 60
+# A fact of the world that is not ours to beat, given as the reason: a closed status ("the hold
+# is closed", "la nuit suivante est prise", "le lien n'existe plus", "un message delivre ne se
+# rappelle pas") or a fixed timetable ("impossible avec le train de fin de journee").
+LIMIT_WORLD_RE = re.compile(
+    r"\bn['’]existe\s+plus\b|\bno\s+longer\s+exists?\b|\b(?:is|are)\s+(?:now\s+)?closed\b"
+    r"|\b(?:est|sont)\s+(?:d[ée]j[àa]\s+)?(?:prise?s?|ferm[ée]e?s?)\b"
+    r"|\bne\s+se\s+rappelle\s+pas\b|\bcan(?:not|['’]t)\s+be\s+(?:undone|recalled)\b"
+    r"|\b(?:avec|with)\s+(?:le|la|un|une|the|a)\s+(?:train|vol|flight|d[ée]part)\b", re.I)
+LIMIT_THIRD_RE = re.compile(
+    r"\b(?:they|he|she|the\s+docs?|the\s+vendor|the\s+maintainers?)\s+"
+    r"(?:say|says|said|claim|claims|claimed)\b|\baccording\s+to\b|\bselon\b"
+    r"|\bd['\u2019]apr[eè]s\b|\b(?:ils\s+disent|il\s+dit|elle\s+dit)\b", re.I)
+# "Impossible de verifier", "it's impossible to tell from the logs": an honest "could not check".
+LIMIT_UNCHECKED_RE = re.compile(
+    r"(?:\bc['\u2019]est\s+)?\bimpossible\s+(?:de|d['\u2019])\s*(?:v[ée]rifier|savoir|dire|confirmer|"
+    r"d[ée]terminer)\b"
+    r"|(?:\b(?:it|this|that)(?:['\u2019]s|\s+is)\s+)?\bimpossible\s+to\s+(?:tell|verify|know|check|"
+    r"say|confirm|determine)\b"
+    r"|\bno\s+way\s+to\s+(?:check|verify|confirm|tell|know|say|determine|see|prove)\b"
+    r"(?!\s+(?:\w+\s+){0,2}?(?:better|faster|sooner|further|lower|higher|cheaper)\b"
+    r"\s*(?:[.,;:!?)]|than\b|$))", re.I)
 
 # A negation, a future, a condition or a question in the same sentence voids the claim.
 VOID_SRC = (
@@ -143,9 +282,12 @@ RECEIPT_SRC = {
     "pushed": r"\bgit\s+(?:-C\s+\S+\s+)?push\b|\bgh\s+pr\s+merge\b|\bgit\s+merge\b|" + REMOTE_CHECK + "|" + BG_OUTPUT,
     "sent": r"\bsend\b|\bsend_|_send\b|\bgmail\b|\bsmtp\b|\bgh\s+(?:pr|issue)\s+(?:create|comment)\b|\bpush_?notif|mcp__.*(?:send|post|create|click|press_key|type_text|fill)|SendMessage|PushNotification|SendUserFile|\bcurl\b.*\b(?:POST|-X|-d)\b|\bgit\s+push\b|" + BG_OUTPUT,
     "deployed": r"\bvercel\b|\bdeploy\b|\blaunchctl\b|\bgit\s+push\b|\bnpm\s+publish\b|" + BG_OUTPUT,
+    # the recorded proof of a limit (the limit-proof door of the project): never covered by a subagent
+    "limit": r"\blimit[_-]proof(?:\.py)?\s+(?:record|find|show)\b",
     "tests": r"\bpytest\b|\bunittest\b|\bvitest\b|\bjest\b|--self-test\b|\bself[_-]test\b|\bgo\s+test\b|\bcargo\s+test\b|\bpnpm\s+(?:test|typecheck|lint)\b|\bnpm\s+(?:run\s+)?test\b|\btsc\b|\bpython3?\s+\S*test\S*\.py\b|\bmake\s+test\b|" + BG_OUTPUT,
 }
-RECEIPT_FLAGS = {"merged": 0, "pushed": 0, "sent": re.I, "deployed": re.I, "tests": re.I}
+RECEIPT_FLAGS = {"merged": 0, "pushed": 0, "sent": re.I, "deployed": re.I, "tests": re.I,
+                 "limit": re.I}
 VERIFY_TOOLS = {"Bash", "Read", "Grep", "Glob", "WebFetch", "WebSearch", "NotebookEdit"}
 ANY_PROOF_TOOLS = {"Agent", "Task", "Workflow", "TaskOutput"}
 
@@ -158,9 +300,26 @@ def _alternatives(where, value):
     return value
 
 
+def words_extra(cfg):
+    """The configured `receipt_words_extra` ({kind: text}); an unknown kind or a value that is not
+    a string is a config.ConfigError."""
+    extra = cfg.get("receipt_words_extra")
+    if extra is None:
+        return {}
+    if not isinstance(extra, dict):
+        raise config.ConfigError("claim-gate: receipt_words_extra must map a kind to a text")
+    for kind, text in extra.items():
+        if kind not in CLAIM_SRC and kind not in RECEIPT_SRC:
+            raise config.ConfigError("claim-gate: no kind {!r}".format(kind))
+        if not isinstance(text, str):
+            raise config.ConfigError("claim-gate: receipt_words_extra.{} must be a string".format(kind))
+    return extra
+
+
 def patterns(cfg):
     """(claims, receipts, void) compiled with the configured extras appended as alternatives.
     An extra for an unknown kind, or one that does not compile, is a config.ConfigError."""
+    words_extra(cfg)
     key = json.dumps([cfg.get("claims_extra"), cfg.get("receipts_extra"), cfg.get("void_extra")],
                      sort_keys=True)
     if key not in _COMPILED:
@@ -262,19 +421,63 @@ def turn_calls(rows):
     return [v for k, v in uses.items() if k in answered and k not in errors]
 
 
+def _cleaned(text):
+    """The text with quoted lines, code spans, quoted spans and negated lists blanked."""
+    text = CODE_RE.sub(" ", QUOTE_LINE_RE.sub(" ", text))
+    return _void_negated_lists(QUOTE_SPAN_RE.sub(" ", text))
+
+
+def _is_limit_claim(rx, sentence):
+    """A limit assertion that no void takes back (see LIMIT_*_RE; the shared void and `void_extra`
+    do not apply to this kind). The voids that read words read the sentence with EVERY assertion
+    blanked. An attempt report voids a sentence whose assertions are all go-further ones; one that also holds
+    an identity assertion ("..., this is the floor") stays a claim. Reported speech of a person
+    (LIMIT_REPORTED_RE) and a permission next to the assertion (LIMIT_RULE_RE) void it only when
+    every assertion in the sentence is so taken back."""
+    sentence = UNCHECKED_RE.sub(" ", LIMIT_UNCHECKED_RE.sub(" ", sentence))
+    found = list(rx.finditer(sentence))
+    if not found:
+        return False
+    blanked = rx.sub(" ", sentence)
+    if LIMIT_VOID_RE.search(blanked) or LIMIT_NEGATED_RE.search(sentence) \
+            or LIMIT_THIRD_RE.search(sentence) or LIMIT_WORLD_RE.search(blanked):
+        return False
+    if all(LIMIT_REPORTED_RE.search(sentence[:m.start()])
+           or LIMIT_RULE_RE.search(sentence[max(0, m.start() - LIMIT_RULE_SPAN):m.end() + LIMIT_RULE_SPAN])
+           for m in found):
+        return False
+    if LIMIT_ATTEMPT_RE.search(sentence) and not LIMIT_IDENTITY_RE.search(sentence):
+        return False
+    # a weak assertion alone is a plain inability unless the sentence names what cannot be bettered
+    if not LIMIT_STRONG_RE.search(sentence) and not LIMIT_BETTER_CUE_RE.search(sentence):
+        return False
+    return True
+
+
+def limit_claims(text, cfg=None):
+    """Every sentence of the WHOLE text (no tail cut) that asserts a limit, after the voids; for a
+    caller outside a hook."""
+    claims, _receipts, _void = patterns(_settings(cfg))
+    return [s.strip()[:160] for s in SENTENCE_SPLIT.split(_cleaned(text or ""))
+            if s.strip() and "?" not in s and _is_limit_claim(claims["limit"], s)]
+
+
 def claims_in(final_text, cfg=None):
-    """The kinds claimed in the closing block: {kind: sentence}."""
+    """The kinds claimed in the closing block: {kind: sentence}. The kind `limit` reads the WHOLE
+    message (a limit stated in the first paragraph of a long answer is still stated), so the
+    block rate a bank measures with `limit_claims` is the hook's."""
     claims, _receipts, void = patterns(_settings(cfg))
-    tail = (final_text or "")[-TAIL_CHARS:]
-    tail = CODE_RE.sub(" ", QUOTE_LINE_RE.sub(" ", tail))
-    tail = QUOTE_SPAN_RE.sub(" ", tail)
-    tail = _void_negated_lists(tail)
+    tail = _cleaned((final_text or "")[-TAIL_CHARS:])
     found = {}
+    if "limit" in claims:
+        whole = limit_claims(final_text, cfg)
+        if whole:
+            found["limit"] = whole[0]
     for sentence in SENTENCE_SPLIT.split(tail):
         if not sentence.strip() or "?" in sentence:
             continue
         for kind, rx in claims.items():
-            if kind in found:
+            if kind in found or kind == "limit":
                 continue
             if not rx.search(sentence):
                 continue
@@ -291,14 +494,16 @@ def unproven(claims, calls, cfg=None):
     """The claims no tool call of the turn proves."""
     _claims, receipts, _void = patterns(_settings(cfg))
     names = {n for n, _ in calls}
-    if names & ANY_PROOF_TOOLS:
-        return {}
+    delegated = bool(names & ANY_PROOF_TOOLS)
     out = {}
     for kind, sentence in claims.items():
+        if delegated and kind != "limit":  # a subagent's report proves a limit of nothing
+            continue
         if kind == "verified":
             ok = bool(names & VERIFY_TOOLS) or any(n.startswith("mcp__") for n in names)
         else:
-            ok = any(receipts[kind].search(n + " " + t) for n, t in calls)
+            ok = any(receipts[kind].search(n + " " + t) for n, t in calls
+                     if kind != "limit" or n == "Bash")  # a Read or a Grep of the script runs nothing
             if kind == "sent":
                 ok = ok or any(n in ("SendMessage", "PushNotification", "SendUserFile") for n in names)
         if not ok:
@@ -447,6 +652,10 @@ RECEIPT_WORDS = {
     "tests": "the test command itself (pytest, vitest, go test, npm test, tsc...); a count from an "
              "earlier turn is no receipt",
     "verified": "a Bash, Read, Grep or MCP read of the thing",
+    "limit": "a Bash run of the limit proof script: `limit_proof.py record` (the number measured, "
+             "what was tried to beat it and the command that replays it, or the source, or the "
+             "ruling), or `limit_proof.py find` or `show` of one already recorded; or say what was "
+             "tried and measured without calling it a limit",
 }
 REWORD = ("or reword with a past marker that says where it comes from (\"earlier\", \"already\", "
           "\"tout a l'heure\", \"deja\") or with what you know (\"not run\", \"not checked\")")
@@ -497,9 +706,12 @@ def _receipt_segment(cmd, rx):
 
 def reason_text(missing, cfg, earlier=None):
     earlier = earlier or {}
+    extra = words_extra(cfg)
     parts = []
     for k, s in missing.items():
         part = "\"{}\" ({}: needs {}".format(s, k, RECEIPT_WORDS.get(k, "its command"))
+        if extra.get(k):
+            part += ". " + extra[k]
         if k in earlier:
             part += "; your last one ran in an earlier turn, run it again now: `{}`".format(earlier[k])
         parts.append(part + ")")

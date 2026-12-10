@@ -1,7 +1,8 @@
 # claim-gate
 
 Refuses to end a turn whose final message claims a gesture done (pushed, merged, sent, deployed,
-tests pass, verified) with no tool result in the same turn that proves it.
+tests pass, verified) or asserts a limit (impossible, the floor, cannot do better) with no tool
+result in the same turn that proves it.
 
 The Stop hook (`claim_gate.py`) reads the last 1500 characters of the final message, English and
 French, for a first person or status claim ("I pushed", "merged to main", "j'ai envoye", "tests
@@ -10,10 +11,26 @@ needs a call of its kind whose result is not an error (push: `git push`, `gh pr 
 of the remote such as `git branch -r --contains SHA` or `git log origin/main` for "is on main"; sent: a
 send command or tool; deployed: vercel, a deploy command, launchctl; tests: pytest, vitest, go
 test and friends; verified: any Bash, Read, Grep, Glob or MCP read). A subagent or a workflow that
-ran in the turn counts for every kind. No receipt: the stop is blocked with a reason that quotes
+ran in the turn counts for every kind except `limit`. No receipt: the stop is blocked with a reason that quotes
 the claim and what receipt its kind accepts; when an earlier turn of the session ran that receipt
 (the test run behind "the 39 tests pass"), the reason names that command to run again now. The
 model either runs it or rewords the claim with a past marker ("earlier", "tout a l'heure").
+
+The kind `limit` refuses an ASSERTION that no better exists ("100 times faster is not possible",
+"this is the floor", "it cannot go any further", "on ne peut pas faire mieux", "c'est impossible").
+Its receipt is a Bash run of the limit proof script with a subcommand: `limit_proof.py record ...`
+(a recorded proof: the number measured, what was tried to beat it and the command that replays
+it, or the source, or the ruling), or `limit_proof.py find` or `show` of one already recorded
+(for example `python3 scripts/limit_proof.py record ...`). A Read or a Grep of the script, or an
+`echo limit_proof`, proves nothing, and a subagent's report is no proof of a limit: the subagent
+shortcut covers every other kind, never this one. The kind has its own voids, not the shared
+ones (`void_extra` does not apply to it): a question, a future, a condition, a negation of the
+claim itself ("this is not the floor", "not impossible", "no hard limit"), a third person's words
+("they say", "according to"), an honest "could not check" ("impossible de verifier", "it's
+impossible to tell"), and an attempt report ("I could not get under 4.2 s", "cannot go any lower
+so far", "in three tries"), unless the same sentence also states the limit ("..., this is the
+floor"). Curly apostrophes count as straight ones. Add your own proof command with
+`receipts_extra`.
 
 A doubt is checked too: when the last typed user message doubts a statement ("t'es sur?", "sur
 de chez sur", "c sur que", "rien ne le dit?", "are you sure", "sure?", "how do you know", quoted
@@ -52,17 +69,21 @@ claude plugin install claim-gate@trimwrit
 Section `claim-gate` of `~/.claude/trimwrit-gates.json` (user) and
 `<project>/.claude/trimwrit-gates.json` (project, wins key by key). An unknown key, an unknown
 kind or a regex that does not compile is a loud crash, not a silent pass. Kinds are `pushed`,
-`merged`, `sent`, `deployed`, `tests` (receipts) and `pushed`, `sent`, `deployed`, `tests`,
-`verified` (claims).
+`merged`, `sent`, `deployed`, `tests`, `limit` (receipts) and `pushed`, `sent`, `deployed`,
+`tests`, `verified`, `limit` (claims).
 
 | key | default | meaning |
 |---|---|---|
 | `claims_extra` | `{}` | kind to a list of regex alternatives that also count as that claim |
 | `receipts_extra` | `{}` | kind to a list of regex alternatives matched against `ToolName command` that also count as that receipt (for example your own `./scripts/ship.sh` for `pushed`) |
 | `void_extra` | `[]` | regex alternatives that void a claim sentence, like "not" or "once" |
+| `receipt_words_extra` | `{}` | kind to a text appended to what that kind's receipt is said to be in the block reason (an unknown kind is a loud crash) |
 | `reason_suffix` | `""` | text appended to the block reason |
 
 ## Python API
+
+`claim_gate.limit_claims(text, cfg=None) -> list[str]` returns every sentence of the whole text
+(no tail cut) that asserts a limit, after the same voids, for a caller outside a hook.
 
 `claim_gate.claims_in(text, cfg=None) -> dict` and `claim_gate.claims_without_receipt(text,
 cfg=None) -> bool` replay the claim detector outside a hook (a ledger of past messages, for
