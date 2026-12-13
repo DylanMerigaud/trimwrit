@@ -277,3 +277,97 @@ def test_a_dispute_arms_only_its_own_turn(tmp_path):
     prompt(tmp_path, "s", PREMISE["0823"])
     prompt(tmp_path, "s", "ok merci")
     passed(stop(tmp_path, "s", "Avec plaisir."))
+
+
+# Lesson explicit-instruction-not-followed (growth-cockpit corrections, 2026-09-01): Dylan
+# ordered that the daily be implemented through a subagent, the main session edited it itself,
+# and he had to repeat: "SOUS AGENT, JE TAVAIS DIT SOUS AGENT QUAND IMPLEM DAILY MTN POP LES NEW
+# TAB ET FOCUS SUR CE QUE JE T'AI DIT DANS LE MESSAGE AVANT". The orders below are his typed
+# prompts (~/.claude/history.jsonl); the 9,056 typed prompts there hold no other order.
+SUBAGENT_ORDERS = [
+    "sous agent quand tu implem le daily. pop les new tab et focus sur ce que je t'ai dit",
+    "SOUS AGENT, JE TAVAIS DIT SOUS AGENT QUAND IMPLEM DAILY MTN POP LES NEW TAB ET FOCUS SUR "
+    "CE QUE JE T'AI DIT DANS LE MESSAGE AVANT",
+    "sub agent to fix second issue and recap of 1",
+    "c'est le core de l'app je totorise full burn en sub agent",
+]
+NOT_ORDERS = [
+    "t'as utilier des vrais sous agent opus 5.5 ? c'est top quality harnessed?",
+    "Was it yours or one of your subagents?",
+    "If a subagent of yours is still fixing galafood, please stop it.",
+    "ok go pour le daily, ajoute les onglets",
+]
+
+
+def edit(home, session, agent_id=None, tool="Edit"):
+    payload = {"hook_event_name": "PreToolUse", "session_id": session, "tool_name": tool,
+               "tool_input": {"file_path": "/repo/scripts/daily.py"}}
+    if agent_id:
+        payload["agent_id"] = agent_id
+    return run_py(NAME, SCRIPT, payload, home, "--tool")
+
+
+def denied(r):
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout.strip())["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
+    assert out["permissionDecisionReason"].startswith("deferred: subagent-ordered")
+    return out["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("order", SUBAGENT_ORDERS)
+def test_main_session_edit_after_a_subagent_order_is_denied(tmp_path, order):
+    prompt(tmp_path, "s", order)
+    reason = denied(edit(tmp_path, "s"))
+    assert "Agent call" in reason
+
+
+@pytest.mark.parametrize("tool", ["Write", "MultiEdit", "NotebookEdit"])
+def test_every_file_edit_tool_is_held(tmp_path, tool):
+    prompt(tmp_path, "s", SUBAGENT_ORDERS[0])
+    denied(edit(tmp_path, "s", tool=tool))
+
+
+def test_the_order_holds_over_later_prompts(tmp_path):
+    prompt(tmp_path, "s", SUBAGENT_ORDERS[2])
+    prompt(tmp_path, "s", "ok et le recap?")
+    denied(edit(tmp_path, "s"))
+
+
+def test_the_subagent_itself_edits_freely(tmp_path):
+    prompt(tmp_path, "s", SUBAGENT_ORDERS[0])
+    passed(edit(tmp_path, "s", agent_id="a40c49e66dfe2f5c0"))
+
+
+@pytest.mark.parametrize("text", NOT_ORDERS)
+def test_no_order_no_refusal(tmp_path, text):
+    prompt(tmp_path, "s", text)
+    passed(edit(tmp_path, "s"))
+
+
+@pytest.mark.parametrize("revoke", [
+    "les sous agent doivent jamais remplir eux meme c'est toi qui corrige. relance pas les sous agent",
+    "fais-le toi directement",
+    "pas de sous agent pour ca",
+])
+def test_his_later_words_lift_the_order(tmp_path, revoke):
+    prompt(tmp_path, "s", SUBAGENT_ORDERS[1])
+    prompt(tmp_path, "s", revoke)
+    passed(edit(tmp_path, "s"))
+
+
+def test_a_read_tool_is_never_held(tmp_path):
+    prompt(tmp_path, "s", SUBAGENT_ORDERS[0])
+    passed(edit(tmp_path, "s", tool="Read"))
+
+
+def test_tavais_dit_is_a_repeat():
+    import importlib.util
+    import os
+    from gates._hook import plugin
+    spec = importlib.util.spec_from_file_location(
+        "cg", os.path.join(plugin(NAME), "scripts", SCRIPT))
+    cg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cg)
+    ws, _ = cg.insist_words(SUBAGENT_ORDERS[1])
+    assert ws[:2] == ["sous", "agent"]

@@ -11,7 +11,7 @@ les bouteilles que carrefour. riselsing + pino noir i said". Eleven corrections 
 two projects between 2026-09-26 and 2026-11-20 (lesson `s:session-feedback-dropped-not-applied`).
 A sentence in a CLAUDE.md cannot hold here: the words the model needs are gone from its context.
 
-Three hooks, one script (`scripts/choice_gate.py`):
+Four hooks, one script (`scripts/choice_gate.py`):
 
 - `UserPromptSubmit` (`--prompt`): every clause of a typed prompt goes to a per-session ledger
   under the plugin's data directory (`choices/<session hash>.jsonl`), flagged when it states a
@@ -39,6 +39,15 @@ Three hooks, one script (`scripts/choice_gate.py`):
     nor names what he actually asks (lesson `s:assumed-dylan-plan-never-stated`, nine
     corrections in two projects, 2026-09-30 to 2026-11-29). The prompt hook hands the ledger
     back with the order to answer from his words only.
+
+- `PreToolUse` on Edit, Write, MultiEdit and NotebookEdit (`--tool`): while a typed order that
+  the work goes through a subagent stands in the session ledger ("SOUS AGENT, JE TAVAIS DIT SOUS
+  AGENT QUAND IMPLEM DAILY", "sub agent to fix second issue"), a file edit by the main session is
+  denied with `deferred: subagent-ordered`, quoting the order and naming the Agent call to make.
+  A call from inside a subagent (`agent_id` in the payload) always passes; only his later words
+  lift it ("fais-le toi", "c'est toi qui corrige", "pas de sous agent"); a question orders
+  nothing. Lesson `explicit-instruction-not-followed` (growth-cockpit, 2026-09-01); measured on
+  9,056 typed prompts: 3 orders, all genuine.
 
   The reason quotes his words. After three blocks in a row the turn ends (gatekit chain cap). A
   `SubagentStop` is ignored. A crash or a timeout lets the turn end and says so; there is no

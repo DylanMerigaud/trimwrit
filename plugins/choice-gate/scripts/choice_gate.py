@@ -10,7 +10,7 @@ list comes back with it undone. The user then repeats himself: "on a encore bcp 
 alors quej ai dit un melange de tout?", "on prefera aldi pour les bouteilles que carrefour.
 riselsing + pino noir i said". Nothing in the context carried his words any more.
 
-Three hooks, one script:
+Four hooks, one script:
 
 - UserPromptSubmit (`--prompt`): every clause of a typed prompt that states a choice (a
   preference, an exclusion, a pick, a must, a repeat) is appended verbatim to a per-session
@@ -24,6 +24,10 @@ Three hooks, one script:
   carrefour") with no removal word on that line, or (b) the user just repeated a choice and the
   answer names under half of the words of what he repeated. After three blocks in a row the turn
   ends (gatekit chain cap). A SubagentStop is ignored.
+- PreToolUse on a file edit (`--tool`): while a typed order that the work goes through a subagent
+  stands ("SOUS AGENT, JE TAVAIS DIT SOUS AGENT QUAND IMPLEM DAILY", lesson
+  explicit-instruction-not-followed), the main session's edit is denied (`deferred:
+  subagent-ordered`); a subagent's own call carries `agent_id` and passes; his later words lift it.
 """
 import difflib
 import hashlib
@@ -72,7 +76,7 @@ CHOICE_SRC = (
     r"on compte|compte pour|on se dit|non|wrong|pas bon|ca me va pas|remplace\w*|replace\w*)\b")
 REPEAT_SRC = (
     r"(?:\b(?:i said|as i said|like i said|i told you|told you|i already said|"
-    r"je\s+t\s*'?\s*ai\s+(?:deja\s+)?dit|"
+    r"je\s+t\s*'?\s*(?:ai|avais)\s+(?:deja\s+)?dit|"
     r"on\s+(?:l\s*'?\s*)?avait\s+(?:pas\s+|aussi\s+|deja\s+)?dit|on\s+a\s+dit|deja\s+dit)"
     r"|(?:\b|(?<=qu)|(?<=que))j\s*'?\s*ai\s+(?:deja\s+)?dit)\b")
 REMOVE_SRC = (
@@ -123,6 +127,32 @@ RETRACT_SRC = (
     r"(?:rien|aucun\w*)\s+ne\s+(?:change|bouge)|ne\s+change\s+pas|aucun\s+changement|"
     r"je\s+n\s*'?\s*aurais\s+pas|my\s+mistake|my\s+bad|sorry|i\s+assumed|i\s+misread|"
     r"i\s+misunderstood|you\s+(?:never|didn'?t|did\s+not)\s+\w+|nothing\s+changes)\b")
+# A typed order that the work goes through a subagent (lesson explicit-instruction-not-followed,
+# growth-cockpit correction 2026-09-01: "SOUS AGENT, JE TAVAIS DIT SOUS AGENT QUAND IMPLEM
+# DAILY"). The clause opens on the word, or a verb or a preposition hands the work to it.
+SUBAGENT = r"(?:sous[- ]?agents?|sub[- ]?agents?)"
+SUBAGENT_ORDER_SRC = (
+    r"^\W*" + SUBAGENT + r"\b"
+    r"|\b(?:utilise\w*|use|using|par|via|avec|with|through|en|dans|pop\w*|lance\w*|"
+    r"dispatch\w*|delegu\w*|delegate\w*|spawn\w*|passe\w*\s+par|dit|said|told\s+you)\s+"
+    r"(?:(?:un|une|des|le|les|a|an|de|du|ton|tes|to|use|nouveau|nouveaux|new|fresh)\s+){0,3}"
+    + SUBAGENT + r"\b")
+# The same clause takes it back when it negates it, or when a later clause hands the work back
+# to the session ("c'est toi qui corrige", "relance pas les sous agent", "do it yourself").
+SUBAGENT_NEG_SRC = (r"\b(?:pas|jamais|never|no|not|don'?t|stop|sans|without|arrete\w*|"
+                    r"plus\s+de|aucun\w*)\b")
+SUBAGENT_REVOKE_SRC = (
+    r"\b(?:toi[- ]meme|c\s*'?\s*est\s+toi\s+qui|fais[- ]le\s+toi|fais\s+(?:le|la|les|ca)\s+"
+    r"(?:toi|ici|directement)|do\s+it\s+yourself|yourself|toi\s+directement|"
+    r"dans\s+cette\s+session|in\s+this\s+session)\b")
+SUBAGENT_RE = re.compile(r"\b" + SUBAGENT + r"\b")
+SUBAGENT_ORDER = re.compile(SUBAGENT_ORDER_SRC)
+SUBAGENT_NEG = re.compile(SUBAGENT_NEG_SRC)
+SUBAGENT_REVOKE = re.compile(SUBAGENT_REVOKE_SRC)
+QUESTION_OPEN = re.compile(r"^\W*(?:pourquoi|pk|why|t\s*'?\s*as|tu\s+as|did|do|est-ce|is|are|"
+                           r"was|were|qui|who|combien|how)\b")
+EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit")
+
 QUESTION_STOP = set("""
 quoi autre autres devait doit prendre peut faut combien comment pourquoi quel quelle quels
 quelles vaut mieux crois pense what how where when which why should would could
@@ -174,6 +204,34 @@ def is_typed(prompt):
 def is_choice(clause):
     f = fold(clause)
     return bool(CHOICE.search(f) or REPEAT.search(f))
+
+
+def subagent_stance(clause):
+    """'order' when a typed clause hands the work to a subagent, 'revoke' when it hands it back
+    to the session or negates a subagent, None when it says neither (a question rules nothing)."""
+    f = fold(clause).strip()
+    if "?" in f or QUESTION_OPEN.search(f):
+        return None
+    if SUBAGENT_REVOKE.search(f):
+        return "revoke"
+    m = SUBAGENT_RE.search(f)
+    if not m:
+        return None
+    if SUBAGENT_NEG.search(" ".join(f[:m.start()].split()[-4:])):
+        return "revoke"
+    return "order" if SUBAGENT_ORDER.search(f) else None
+
+
+def standing_subagent_order(entries):
+    """The latest typed clause ordering a subagent, unless a later clause took it back."""
+    standing = None
+    for e in entries:
+        stance = subagent_stance(e.get("text") or "")
+        if stance == "order":
+            standing = e
+        elif stance == "revoke":
+            standing = None
+    return standing
 
 
 def choice_clauses(prompt):
@@ -564,8 +622,42 @@ def on_stop():
     return 0
 
 
+def subagent_order_refusal(payload, entries):
+    """The deny reason when the main session edits a file while the user's order that the work
+    goes through a subagent still stands, else None. A call from inside a subagent carries
+    `agent_id` and always passes."""
+    if payload.get("agent_id") or payload.get("tool_name") not in EDIT_TOOLS:
+        return None
+    order = standing_subagent_order(entries)
+    if not order:
+        return None
+    path = (payload.get("tool_input") or {}).get("file_path") or "a file"
+    return ("deferred: subagent-ordered. The user ordered in this session that this work goes "
+            "through a subagent (\"{}\", {}), and the main session is about to edit {} itself. "
+            "Dispatch it with an Agent call (subagent_type, model, effort) carrying the brief, and "
+            "keep this session on what he asked. Only his own later words lift the order (\"fais-le "
+            "toi\", \"do it yourself\", \"pas de sous agent\"). (choice-gate)").format(
+                order.get("text", "")[:200], (order.get("at") or "")[:16], path)
+
+
+def on_tool():
+    payload = trace.read_payload()
+    trace.plugin_settings(payload, root=PLUGIN_ROOT)
+    reason = subagent_order_refusal(payload, read_ledger(trace.session_key(payload)))
+    if not reason:
+        return 0
+    trace.witness("pretool_choice_gate", "PreToolUse", "subagent_ordered", payload)
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+                                             "permissionDecision": "deny",
+                                             "permissionDecisionReason": reason}},
+                     ensure_ascii=False))
+    return 0
+
+
 def main():
     trace.configure(sys.argv)
+    if "--tool" in sys.argv:
+        return trace.run(HOOK, "PreToolUse", on_tool, TIMEOUT_S)
     if "--prompt" in sys.argv:
         return trace.run(HOOK, "UserPromptSubmit", on_prompt, TIMEOUT_S)
     if "--session" in sys.argv:
