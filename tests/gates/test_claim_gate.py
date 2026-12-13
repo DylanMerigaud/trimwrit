@@ -490,6 +490,58 @@ def test_check_reports_the_unread_doubt(tmp_path, capsys):
     assert "doubt" in capsys.readouterr().out
 
 
+# A doubt on where a statement came from, or a flat "c'est faux" (growth-cockpit tag
+# affirmation-non-verifiee, 2 corrections, verbatims 2026-08-05 and 2026-09-05).
+PROVENANCE_DOUBTS = [
+    "pk que 2 comptes reoon? c'est empirique? t'as pu constate? ou c 'est une deduction.",
+    "2.NON C'EST FAUX. IL pointe sur les workspace post rotate. 1. BAH FIX",
+    "tu l'as verifie? le token pointe ou?",
+    "did you actually measure that cap or is it a guess?",
+    "that's wrong, it points to the new workspace",
+    "c faux, le cron tourne",
+]
+PROVENANCE_NOT_DOUBTS = [
+    "c'est pas faux, go",
+    "c'est un faux positif du gate, ignore",
+    "mesure le temps de build puis verifie les logs",
+    "if not, it is false.",
+    "on a deduit 3 leads du lot, continue",
+]
+
+
+@pytest.mark.parametrize("text", PROVENANCE_DOUBTS)
+def test_provenance_doubts_are_found(text):
+    assert gate.doubt_in(text)
+
+
+@pytest.mark.parametrize("text", PROVENANCE_NOT_DOUBTS)
+def test_agreements_and_orders_are_no_provenance_doubt(text):
+    assert gate.doubt_in(text) == ""
+
+
+@pytest.mark.parametrize("user_text,final_text", [
+    (PROVENANCE_DOUBTS[0], "C'est empirique: Reoon bloque au troisieme compte sur la meme IP."),
+    (PROVENANCE_DOUBTS[1], "Tu as raison, il pointe sur le post rotate, le probleme est le scope."),
+    (PROVENANCE_DOUBTS[3], "Yes, measured: two accounts per IP is the cap."),
+])
+def test_the_two_corrections_answered_from_memory_are_blocked(tmp_path, user_text, final_text):
+    path = doubt_transcript(tmp_path, user_text, final_text)
+    r = run_py(NAME, SCRIPT, stop(path, "prov-1"), tmp_path)
+    assert "doubts a statement" in blocked(r)
+
+
+@pytest.mark.parametrize("user_text,final_text,tools", [
+    (PROVENANCE_DOUBTS[0], "Deduction, pas constate: le ledger montre 5 comptes sur une IP.",
+     [("Bash", {"command": "python3 scripts/reoon_rotate.py status"})]),
+    (PROVENANCE_DOUBTS[1], "Lu dans la config: il pointe bien sur le workspace post rotate.",
+     [("Read", {"file_path": "/tmp/vercel.json"})]),
+    (PROVENANCE_DOUBTS[3], "Not verified: no ledger records a third account attempt.", []),
+])
+def test_the_two_corrections_answered_after_a_read_pass(tmp_path, user_text, final_text, tools):
+    path = doubt_transcript(tmp_path, user_text, final_text, tools=tools)
+    assert passes(run_py(NAME, SCRIPT, stop(path, "prov-2"), tmp_path))
+
+
 # A rule stated for a whole place with no published source read, doubt or not (reflect lesson
 # s:state-asserted-without-verifying, relapse 0849, mariage-fr-pe 2026-12-10: two prices read on
 # one account became the country's rule, and Dylan answered "non, je te confirme que c'est en

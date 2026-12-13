@@ -34,7 +34,9 @@ floor"). Curly apostrophes count as straight ones. Add your own proof command wi
 
 A doubt is checked too: when the last typed user message doubts a statement ("t'es sur?", "sur
 de chez sur", "c sur que", "rien ne le dit?", "are you sure", "sure?", "how do you know", quoted
-lines and code spans ignored), the turn must read something before it ends (Bash, Read, Grep,
+lines and code spans ignored), or asks where it came from or calls it false ("c'est
+empirique?", "t'as pu constate?", "ou c'est une deduction", "c'est faux", "did you actually
+measure", "that's wrong"; "c'est pas faux" agrees and is none), the turn must read something before it ends (Bash, Read, Grep,
 Glob, WebSearch, WebFetch, an MCP read, a subagent or a workflow). An answer re-asserted from
 memory is blocked with a reason that asks to check the source and correct the statement; an
 answer that says plainly it could not check ("not verified", "pas pu verifier") passes. "tu es sur

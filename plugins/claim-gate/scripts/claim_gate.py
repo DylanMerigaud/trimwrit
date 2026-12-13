@@ -517,6 +517,20 @@ def unproven(claims, calls, cfg=None):
 # newest: "texas claude coute deja plus due a la taxe t'es sur?". "tu es sur la page" is no doubt:
 # "sur" must end the clause or open what is doubted (que, de, sur, pour, pour le).
 SURE = r"s[uû]r(?:e|s|es)?"
+# A doubt also asks where a statement came from, or says it is false: "c'est empirique? t'as pu
+# constate? ou c'est une deduction" (2026-09-05, "only 2 Reoon accounts" stated from a deduction)
+# and "NON C'EST FAUX. IL pointe sur les workspace post rotate" (2026-08-05, a token's target
+# stated without reading it); growth-cockpit tag affirmation-non-verifiee. "c'est pas faux" agrees
+# and is no doubt; "faux positif" names a thing.
+DOUBT_PROVENANCE_SRC = (
+    r"|\bempiriques?\s*\?|\bis\s+(?:that|this|it)\s+(?:empirical|measured|verified)\b"
+    r"|\b(?:c\s*['’]?\s*est|ou)\s+(?:une\s+)?d[ée]duction\b"
+    r"|\bor\s+(?:is\s+it\s+|just\s+)?(?:a\s+|an\s+)?(?:guess|deduction|assumption)\b"
+    r"|\bt(?:['’ ]?as|u\s+as|u\s+l['’]as)\s+(?:pu\s+|bien\s+|vraiment\s+)?"
+    r"(?:constat|v[ée]rifi|mesur)\w*\s*\?"
+    r"|\bdid\s+you\s+(?:actually\s+|really\s+)?(?:check|verify|measure|confirm)\w*\b[^?\n]{0,80}\?"
+    r"|\bc\s*(?:['’]\s*)?est\s+faux\b(?!\s+positif)|\bc\s+faux\b(?!\s+positif)"
+    r"|\b(?:that|this)(?:['’]s|\s+is)\s+(?:wrong|false|incorrect|not\s+true)\b")
 DOUBT_RE = re.compile(
     r"\bt(?:['\u2019 ]?|u\s+)es\s+" + SURE + r"(?=\s*[?!.,;)]|\s*$|\s+(?:que|qu['\u2019]|de\b|des\b|du\b|sur\b|pour\b|et\b|\?))"
     r"|\b" + SURE + r"\s+de\s+chez\s+" + SURE + r"\b"
@@ -524,7 +538,8 @@ DOUBT_RE = re.compile(
     r"|\bvous\s+[eê]tes\s+" + SURE + r"\s*\?"
     r"|\brien\s+ne\s+le\s+dit\b"
     r"|\b(?:are\s+)?you\s+sure\b|\bsure\s*\?|\bcertain\s*\?|\bhow\s+do\s+you\s+know\b"
-    r"|\bsource\s*\?",
+    r"|\bsource\s*\?"
+    + DOUBT_PROVENANCE_SRC,
     re.I | re.M)
 # The answer may say plainly that it could not check: that is no re-assertion.
 UNCHECKED_RE = re.compile(
