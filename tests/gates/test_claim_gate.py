@@ -1015,3 +1015,90 @@ def test_the_limit_kind_reads_the_whole_message_not_the_tail():
     text = head + body
     assert len(text) > 4000 and len(text) - len(head) > gate.TAIL_CHARS
     assert "limit" in gate.claims_in(text, CFG)
+
+
+# A named provider's money terms with nothing of that provider read in the turn (reflect lesson
+# s:state-asserted-without-verifying, relapse 0882, mariage-fr-pe 2026-12-12). The turn read
+# Revolut's and Wise's live quotes, wrote "fortuneo (no fee abroad)" into its memory, then gave
+# Fortuneo "0 EUR de frais" with the Fortuneo page sitting in an earlier turn. Dylan: "comment tu
+# sais que fortuneo c'est gratos? revolut t'as de frais apres 400 de retrait je crois... et comme
+# c'est euro => soles... je pense que tu fais des mauvais calcul".
+RELAPSE_0882_FINAL = (
+    "En clair : mal lu de ma part, ton argent est en euros. Du coup c'est plus simple : ta carte "
+    "Fortuneo fait les trois usages, sans passer par Wise.\n\n"
+    "| Besoin | Fortuneo | Revolut gratuit | Wise |\n|---|---|---|---|\n"
+    "| Soles par carte | 0 € de frais, taux Mastercard | 1,01 % de marge, plus 1 % le week-end "
+    "| 2,07 % |\n\n"
+    "**Conclusion** : ta carte Fortuneo couvre dollars par carte, soles par carte et soles en "
+    "billets, à 0 € de frais. Revolut gratuit reste en carte de secours, et Wise ne sert plus à "
+    "rien ici.")
+REVOLUT_QUOTE = ("Bash", {"command": 'curl -s -m 20 "https://www.revolut.com/api/exchange/quote?'
+                                     'amount=100000&fromCurrency=EUR&toCurrency=PEN"'})
+MEMORY_WRITE = ("Bash", {"command": "python3 - <<'X'\ns=s.replace('a','fortuneo (euro account, "
+                                    "no fee abroad), mastercard rate, wise backup')\nX"})
+
+
+def terms_transcript(tmp_path, final_text, tools=(), results=None, earlier=()):
+    out = []
+    for i, (name, inp, res) in enumerate(earlier):
+        out.append({"type": "user", "message": {"content": "earlier ask"}})
+        out.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "e%d" % i, "name": name, "input": inp}]}})
+        out.append({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "e%d" % i, "content": res}]}})
+    out.append({"type": "user", "message": {"content": "jai 0 dollars jai que des euros donc tjr "
+                                                       "des conversions."}})
+    for i, (name, inp) in enumerate(tools):
+        res = (results or {}).get(i, "PEN 3.6985 USD 1.0735")
+        out.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "d%d" % i, "name": name, "input": inp}]}})
+        out.append({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "d%d" % i, "content": res}]}})
+    out.append({"type": "assistant", "message": {"content": [{"type": "text", "text": final_text}]}})
+    path = tmp_path / "terms.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in out), encoding="utf-8")
+    return str(path)
+
+
+def test_the_0882_relapse_is_blocked(tmp_path):
+    path = terms_transcript(tmp_path, RELAPSE_0882_FINAL, tools=[REVOLUT_QUOTE, MEMORY_WRITE])
+    reason = blocked(run_py(NAME, SCRIPT, stop(path, "terms-1"), tmp_path))
+    assert "money terms" in reason and "Fortuneo" in reason
+    got = rows(os.path.join(str(tmp_path), "door-refusals.jsonl"))
+    assert [(x["door"], x["reason_class"]) for x in got] == \
+        [("stop_claim_gate", "provider_terms_unread")]
+
+
+def test_a_read_in_an_earlier_turn_is_no_read_of_this_answer(tmp_path):
+    page = ("WebFetch", {"url": "https://www.fortuneo.fr/compte-bancaire/carte-bancaire"},
+            "Fortuneo Mastercard: paiements et retraits a l'etranger gratuits")
+    path = terms_transcript(tmp_path, RELAPSE_0882_FINAL, tools=[REVOLUT_QUOTE],
+                            earlier=[page])
+    assert "Fortuneo" in blocked(run_py(NAME, SCRIPT, stop(path, "terms-2"), tmp_path))
+
+
+def test_the_same_answer_after_reading_the_providers_passes(tmp_path):
+    fetch = ("WebFetch", {"url": "https://www.fortuneo.fr/tarifs"})
+    path = terms_transcript(tmp_path, RELAPSE_0882_FINAL, tools=[REVOLUT_QUOTE, fetch],
+                            results={1: "Fortuneo, carte Mastercard: 0 EUR de frais a l'etranger;"
+                                        " Wise 2,07 %"})
+    assert passes(run_py(NAME, SCRIPT, stop(path, "terms-3"), tmp_path))
+
+
+@pytest.mark.parametrize("text", [
+    "Ta carte Fortuneo couvre les soles, probablement à 0 € de frais.",
+    "Ta carte Fortuneo couvre les soles à 0 € de frais (non vérifié).",
+    "Elle écrit « Retraits à l'étranger gratuits » pour la carte Fortuneo, à 0 € de frais.",
+    "Ton adresse professionnelle en France reste gratuite et valable.",
+    "Paie le loyer en soles chez Yuliana avant le 3 mars.",
+    "Le dépôt part vendredi, Fortuneo et Revolut n'y changent rien.",
+    "Le stockage passe de 1,7 à 10,6 GiB free, une marge de quelques heures.",
+])
+def test_hedged_sourced_or_plain_sentences_are_no_money_terms(text):
+    assert gate.provider_terms(text) == []
+
+
+def test_check_reports_the_money_terms(tmp_path, capsys):
+    path = terms_transcript(tmp_path, RELAPSE_0882_FINAL, tools=[REVOLUT_QUOTE])
+    gate.check(path)
+    assert "provider_terms" in capsys.readouterr().out

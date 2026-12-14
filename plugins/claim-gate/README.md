@@ -116,3 +116,6 @@ report, graded by a regex on the final message that reads it the way the hook do
 
 <!-- trimwrit: R0849 case 0849, 2026-12-10: non, je te confirme que c'est en soles sur le compte de yuliana pour google juste elel ne peut pas youtube. et sur le phone non plus ca marche pas les offres en soles sur le mien et sur cleui de yu -->
 A price, currency, tax or availability read on one account, page or device is that sample's state, never the rule of a place; a rule for a place comes from a published source read in the turn (place_rules).
+
+<!-- trimwrit: R0882 case 0882, 2026-12-12: comment tu sais que fortuneo c'est gratos? revolut t'as de frais apres 400 de retrait je crois... et comme c'est euro => soles... je pense que tu fais des mauvais calcul... on fait un harness et tu dig deep? -->
+A named provider's money terms (a fee, a free tier, a withdrawal cap, a margin, a subscription) need that provider read in the same turn: a tool result that names it, a WebSearch query, a URL opened. A page read in an earlier turn, a brief, a script or a memory edit is no read (provider_terms_unread).

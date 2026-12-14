@@ -646,6 +646,162 @@ PLACE_REASON = ("This answer states a rule for a whole place (\"{}\") and this t
                 "account\") or say it is not verified. (claim-gate)")
 
 
+# A named provider's money terms (a fee, a free tier, a withdrawal cap, a margin, a price) stated
+# while nothing in the turn read that provider: the place check above needs a place ("au Perou"),
+# and relapse 0882 (2026-12-12, mariage-fr-pe) named none. The turn read Revolut's and Wise's live
+# quotes, then gave Fortuneo "0 EUR de frais, retraits illimites" from memory, and Dylan answered
+# "comment tu sais que fortuneo c'est gratos?". A sentence of money terms passes only when every
+# name it carries was read in the turn (a WebSearch query, a WebFetch, a curl or a page result, a
+# subagent's report, any read whose output names it), or when the sentence hedges or says it is
+# not verified. A name is a capitalized word met at least once mid-sentence in the answer.
+MONEY_TERM_RE = re.compile(
+    r"\b(?:frais|fees?|gratuite?s?|gratos|free\s+of\s+charge|commissions?|marges?|margins?|markups?"
+    r"|plafonds?|withdrawal\s+(?:limits?|caps?)|taux\s+de\s+change|exchange\s+rates?|spreads?"
+    r"|abonnements?|subscriptions?|cashback)\b", re.I)
+MONEY_FIGURE_RE = re.compile(
+    r"\d\s*(?:%|€|\$|£|EUR|USD|PEN|GBP|soles?|sols?|euros?|dollars?|points?)|[€$£]\s*\d"
+    r"|\b(?:gratuite?s?|gratos|free|illimit[ée]e?s?|unlimited|sans\s+frais|aucuns?\s+frais|no\s+fees?"
+    r"|z[ée]ro\s+frais)\b", re.I)
+TERMS_HEDGE_RE = re.compile(
+    r"\b(?:probablement|peut-[eê]tre|sans\s+doute|a\s+priori|[aà]\s+v[ée]rifier|de\s+m[ée]moire"
+    r"|je\s+crois|il\s+me\s+semble|probably|likely|maybe|perhaps|from\s+memory|to\s+be\s+checked"
+    r"|I\s+think|I\s+believe)\b", re.I)
+NAME_TOKEN_RE = re.compile(r"[A-ZÀ-Ý][a-zà-ÿ][\wÀ-ſ-]+")
+NAME_STOP = {
+    "Conclusion", "Recommandation", "Recommendation", "Options", "Option", "Prochaine", "Next",
+    "Sources", "Source", "Note", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+    "Saturday", "Sunday", "January", "February", "March", "April", "May", "June", "July",
+    "August", "September", "October", "November", "December", "Claude", "The", "This", "There",
+    "Still", "Each", "Also", "Gratuit", "Service", "Voix",
+}
+WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
+URL_RE = re.compile(r"https?://[^\s\"'<>)]+")
+
+
+def _fold(text):
+    import unicodedata
+    text = unicodedata.normalize("NFKD", text or "")
+    return "".join(c for c in text if not unicodedata.combining(c)).lower()
+
+
+def _result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(x.get("text", "") if isinstance(x, dict) else str(x) for x in content)
+    return ""
+
+
+def turn_reads(rows):
+    """The folded text of what the turn READ: every tool result of the turn (a web page, a
+    search, a quote, a store, a file, a subagent's report), plus the query of a WebSearch and the
+    URLs a call opened. The words of a brief, a prompt, a script or an edit are what the turn
+    WROTE, never a read: relapse 0882 wrote "fortuneo (no fee abroad)" into its memory inside a
+    Bash call, and the Fortuneo page it read sat in an earlier turn."""
+    start = 0
+    for i, r in enumerate(rows):
+        if _is_typed_user(r):
+            start = i + 1
+    writes, parts = set(), []
+    for r in rows[start:]:
+        if r.get("isSidechain"):
+            continue
+        content = (r.get("message") or {}).get("content")
+        if not isinstance(content, list):
+            continue
+        for x in content:
+            if not isinstance(x, dict):
+                continue
+            if x.get("type") == "tool_use":
+                name = x.get("name") or ""
+                inp = x.get("input") or {}
+                if name in WRITE_TOOLS:
+                    writes.add(x.get("id"))
+                elif name == "WebSearch":
+                    parts.append(str(inp.get("query") or ""))
+                else:
+                    parts.append(" ".join(URL_RE.findall(json.dumps(inp, ensure_ascii=False))))
+            elif x.get("type") == "tool_result" and x.get("tool_use_id") not in writes \
+                    and not x.get("is_error"):
+                parts.append(_result_text(x.get("content"))[:60000])
+    return _fold("\n".join(parts))
+
+
+TERMS_SOURCED_RE = re.compile(
+    r"[\u00ab\u00bb\u201c\u201d\"]|\b(?:selon|d['\u2019]apr[eè]s|according\s+to|lue?s?\s+(?:sur|le)|read\s+(?:on|at)|sources?\s*:"
+    r"|sa\s+page|its\s+page|relev[ée]s?|factures?|invoices?|receipts?|statements?)\b", re.I)
+PLACE_LEAD_RE = re.compile(
+    r"\b(?:en|au|aux|[àa]|in|at|to|from|near|dans|vers)\s+((?:[A-Z\u00c0-\u00dd][\w\u00c0-\u017f-]+\s*)+)")
+NAME_UNIT_STOP = {"GiB", "MiB", "KiB", "GHz", "MHz"}
+
+
+def _units(text):
+    """The text cut into sentences and table cells, list markers and bold marks removed."""
+    for sent in SENTENCE_SPLIT.split(text):
+        for cell in sent.replace("*", " ").split("|"):
+            cell = LIST_ITEM_RE.sub("", cell).strip()
+            if cell:
+                yield cell
+
+
+def _names(text):
+    """The capitalized words met at least once past the first word of a sentence or table cell,
+    outside a quote and not a place ("en France", "in Tampa")."""
+    places = set()
+    for m in PLACE_LEAD_RE.finditer(text):
+        places.update(m.group(1).split())
+    seen = set()
+    for cell in _units(QUOTE_SPAN_RE.sub(" ", re.sub(r"\u00ab[^\u00bb]*\u00bb", " ", text))):
+        lead = re.match(r"\W*([\w\u00c0-\u017f-]+)", cell)
+        first = lead.group(1) if lead else ""
+        for w in NAME_TOKEN_RE.findall(cell):
+            if w != first and w not in NAME_STOP and w not in NAME_UNIT_STOP and w not in places:
+                seen.add(w)
+    return seen
+
+
+def provider_terms(final_text):
+    """[(sentence, [names])]: the sentences of money terms (a fee word and a figure or a gratuity)
+    that carry a provider's name, no hedge, no named source and no 'not verified' (quoted lines
+    and code removed)."""
+    text = CODE_RE.sub(" ", QUOTE_LINE_RE.sub(" ", final_text or ""))
+    names = _names(text)
+    out = []
+    for sent in SENTENCE_SPLIT.split(text):
+        s = sent.strip()
+        if not s or s.endswith("?") or s.startswith(("{", "[")):
+            continue
+        if not (MONEY_TERM_RE.search(s) and MONEY_FIGURE_RE.search(s)):
+            continue
+        if TERMS_HEDGE_RE.search(s) or UNCHECKED_RE.search(s) or TERMS_SOURCED_RE.search(s):
+            continue
+        carried = sorted({w for w in NAME_TOKEN_RE.findall(s.replace("*", " ")) if w in names})
+        if carried:
+            out.append((" ".join(s.split())[:160], carried))
+    return out
+
+
+def provider_terms_unread(rows, final_text):
+    """[(sentence, [unread names])]: the money terms whose provider the turn never read."""
+    found = provider_terms(final_text)
+    if not found:
+        return []
+    read = turn_reads(rows)
+    out = []
+    for sent, carried in found:
+        unread = [n for n in carried if _fold(n) not in read]
+        if unread:
+            out.append((sent, unread))
+    return out
+
+
+TERMS_REASON = ("This answer states money terms (\"{}\") for {} and this turn read nothing from "
+                "{}: a fee, a free tier, a withdrawal cap, a margin or a price given from memory is "
+                "the failure this gate refuses. Read it now (WebSearch or WebFetch of the "
+                "provider's own fee page, or its live quote) and answer from what it says, or say "
+                "in that sentence that it is not verified. (claim-gate)")
+
+
 def claims_without_receipt(text, cfg=None):
     """The door ledger's replay: would this text still claim something (receipts unknown)."""
     return bool(claims_in(text, cfg))
@@ -765,6 +921,17 @@ def on_stop():
         trace.witness("stop_claim_gate", "Stop", "place_rule_unsourced", payload)
         print(trace.stop_block(PLACE_REASON.format(rules[0]), payload, final))
         return 0
+    terms = provider_terms_unread(rows, final)
+    if terms:
+        sent, unread = terms[0]
+        key = "terms: " + ",".join(unread)[:60]
+        if not trace.chain_should_block(HOOK, payload, key):
+            print(trace.cap_message(HOOK, key))
+            return 0
+        trace.witness("stop_claim_gate", "Stop", "provider_terms_unread", payload)
+        names = ", ".join(unread)
+        print(trace.stop_block(TERMS_REASON.format(sent, names, names), payload, final))
+        return 0
     claims = claims_in(final, cfg)
     if not claims:
         trace.chain_clear(HOOK, payload)
@@ -794,6 +961,10 @@ def check(path):
     rules = place_rules_unsourced(turn_calls(rows), final)
     if rules:
         print(json.dumps({"place_rule": rules}, ensure_ascii=False))
+        return 0
+    terms = provider_terms_unread(rows, final)
+    if terms:
+        print(json.dumps({"provider_terms": terms}, ensure_ascii=False))
         return 0
     missing = judge_turn(final, turn_calls(rows), cfg)
     print(json.dumps(missing, ensure_ascii=False) if missing else "no unproven claim")
