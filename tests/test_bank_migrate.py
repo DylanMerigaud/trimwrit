@@ -247,6 +247,27 @@ def test_parity_of_an_old_runner_that_raises_names_the_exception(tmp_path):
     assert p["parity"] is False and any("the old loop broke" in x for x in p["diffs"])
 
 
+def test_parity_hides_the_list_keyed_cache_rows_from_the_old_runner(tmp_path):
+    """bank.main keeps its repeats and probes in RUNS/cache.jsonl under a list key; an old runner
+    that reads that file into a dict replays all the same (growth-cockpit goulot-evals)."""
+    d = old_bank(tmp_path)
+    legacy = tmp_path / "legacy_run.py"
+    legacy.write_text((d / "run.py").read_text().replace(
+        "    cases = bank.corpus(HERE)",
+        "    import json as j, os as o\n"
+        "    with open(o.path.join(HERE, 'RUNS', 'cache.jsonl'), encoding='utf-8') as fh:\n"
+        "        assert {j.loads(x)['key']: 1 for x in fh} == {'old': 1}\n"
+        "    cases = bank.corpus(HERE)"))
+    bank.migrate(str(d), label_source=LABEL, write=True)
+    assert run_main(d)[0] == 0
+    cache = d / "RUNS" / "cache.jsonl"
+    cache.write_text('{"key": "old", "got": 1}\n{"key": ["probe", "s", "k"], "got": 1}\n')
+    before = cache.read_text()
+    p = bank.parity(str(d), str(legacy))
+    assert p["parity"] is True, p["diffs"]
+    assert cache.read_text() == before
+
+
 def test_parity_reads_given_rows_and_needs_a_schema_2_release(tmp_path):
     d = old_bank(tmp_path)
     legacy = tmp_path / "legacy_run.py"

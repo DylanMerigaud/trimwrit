@@ -763,6 +763,30 @@ def _id_key(value):
     return json.dumps(value, sort_keys=True, default=repr)
 
 
+def _cache_open(cache):
+    """The `open` an old runner sees during a replay: reading the bank's RUNS/cache.jsonl, it gets
+    the rows without those of bank.main's repeats and probes, whose key is a list (an old reader
+    indexing a dict by the key died on "unhashable type: 'list'"). Any other open is the real one."""
+    cache = os.path.realpath(cache)
+
+    def open_(file, mode="r", *args, **kwargs):
+        fh = builtins.open(file, mode, *args, **kwargs)
+        if mode not in ("r", "rt") or not isinstance(file, (str, os.PathLike)) \
+                or os.path.realpath(file) != cache:
+            return fh
+        with fh:
+            return io.StringIO("".join(line for line in fh if not _list_keyed(line)))
+    return open_
+
+
+def _list_keyed(line):
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return False  # a torn line is the old reader's to judge
+    return isinstance(row, dict) and isinstance(row.get("key"), list)
+
+
 def _replay(bank_dir, legacy_run, answers, kept_rows=None):
     """(captured release doc or None, error text or None, stderr of the old runner). With
     `kept_rows` (a list), the rows the old runner wrote are appended to it."""
@@ -789,6 +813,7 @@ def _replay(bank_dir, legacy_run, answers, kept_rows=None):
         # the bank's run.py wherever its copy lives
         module.__file__ = run_file
         sys.modules[name] = module
+        module.open = _cache_open(os.path.join(os.path.abspath(bank_dir), b.RUNS, "cache.jsonl"))
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = compile(_read(str(legacy_run)), str(legacy_run), "exec")
