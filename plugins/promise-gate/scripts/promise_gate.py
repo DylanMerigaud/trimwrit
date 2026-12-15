@@ -72,6 +72,16 @@ as one word is the name of a script, not the user asking for an auto fix. A prom
 with NOT_A_PROMPT (a task notification, a system reminder, a local command) is no prompt the
 user typed: it neither arms nor clears anything.
 
+A wait nobody watches, in EVERY session (0.6.0, relapse 0861 of 2026-12-11, "pk t'es pas en
+pendign pour me pop quand c'est fini?"). The turn had sent a login mail and ended on "la connexion
+attend un code de vérification ... Dès ce code reçu, je pose le nom": no shell job ran, so the
+job check stayed silent, and the user's question armed no stall. Two holes, two fixes: STALL_SRC
+reads a user who asks why the session was not pending ("pas en pending", "me pop quand",
+"remonter au main session"), and the Stop hook refuses a final message ending on a wait on an
+arrival or a promise to notify (WAIT_SRC) when the turn, since the last prompt, armed nothing that
+would wake it (a watcher gesture, a subagent or workflow call, a background shell job). Swept on
+6023 final messages of 21 days: 5 would block, each an unwatched "dès que ça arrive, je".
+
 Every refusal ends on gatekit's FOCUS_RESEND (trace.stop_block): the user reads only the next
 message, so the re-answer is the whole answer again, not a patch.
 
@@ -176,7 +186,32 @@ STALL_SRC = r"""
   | \bworker\s+listening\b|\blisten\s+actif\b
   | \b(?:not|isn['’]?t|aren['’]?t|nothing(?:'s|\s+is)?)\s+(?:moving|progressing|advancing|happening)\b
   | \bstall(?:ed|s|ing)?\b
+  | \bpas\s+en\s+pend\w*                                          # 0861 "t'es pas en pendign"
+  | \bme\s+(?:pop|pr[ée]veni\w*|ping|notifi\w*)\s+quand\b         # 0861 "me pop quand c'est fini"
+  | \b(?:reup|revien[st]?|remont\w*)\s+(?:jamais\s+)?(?:au|[aà]\s+la)\s+main\s+session\b  # 0671, 0672
+  | \b(?:reup|revien[st]?)\s+jamais\b                             # 0671 "tu reup jamais les session"
+  | \bwhy\s+(?:didn['’]?t|did\s+not|aren['’]?t|are\s+not)\s+you\s+(?:ping|notify|tell|pop|watch|pending)\w*
+  | \b(?:never|didn['’]?t)\s+c[ao]me?\s+back\b
 """
+
+# A wait the turn leaves to nobody (0.6.0, relapse 0861 of 2026-12-11): the final message ends
+# on a promise to come back when something arrives ("je te préviens à la fin", "dès que la
+# confirmation arrive dans ta boîte, je la lis", "la connexion attend un code de vérification")
+# while the turn armed nothing that would wake it. An arrival "ici" (typed in the chat) is the
+# user's to give and is left to the hand-back gate.
+ARRIVE = r"(?:re[çc]ue?s?|arriv(?:e|ent|era|eront|[ée]e?s?)|tomb(?:e|ent|era)|revien(?:t|nent|dra))"
+WAIT_SRC = r"""
+    \bje\s+te\s+(?:pr[ée]viens|pr[ée]viendrai|pop|ping|notifie|fais\s+signe|tiens\s+au\s+courant)\s+(?:[àa]\s+la\s+fin|quand|d[eè]s|une\s+fois|sit[oô]t)\b
+  | \bI(?:['’]ll|\s+will)\s+(?:let\s+you\s+know|ping\s+you|notify\s+you|tell\s+you|get\s+back\s+to\s+you|report\s+back)\s+(?:when|once|as\s+soon\s+as|the\s+moment)\b
+  | \bd[eè]s\s+(?:que\s+|qu['’])?(?!\S*\s*(?:ton|ta|tes|votre)\b)[^.,;:\n]{0,50}?\b(?<!du\s)(?<!le\s)(?<!un\s)""" + ARRIVE + r"""\b(?![^.,;:\n]{0,12}\bici\b)[^.\n]{0,40}?\bje\s
+  | \bje\s[^.\n]{0,60}?\bd[eè]s\s+(?:que\s+|qu['’])[^.,;:\n]{0,50}?\b(?<!du\s)(?<!le\s)(?<!un\s)""" + ARRIVE + r"""\b(?![^.,;:\n]{0,12}\bici\b)
+  | \b(?:attend(?:ent)?|en\s+attente\s+d['’]?(?:un|une|le|la|du)?)\s+(?:un|une|le|la|son|sa|leur)\s+(?:code|mail|e-?mail|otp|lien|confirmation|propagation)\b
+  | \bonce\s+(?:it|they|the\s+\w+(?:\s+\w+)?)\s+(?:arrives?|lands?|comes?\s+in|is\s+received)\s*,?\s+I(?:['’]ll|\s+will)\b
+  | \b(?:waiting|wait)\s+(?:on|for)\s+(?:a|an|the|its)\s+(?:(?:verification|login|sign-?in|confirmation)\s+)?(?:code|e-?mail|mail|otp|link)\b(?!-)
+"""
+# What wakes a turn that waits: the stall watchers, plus a background subagent or workflow and a
+# background shell job of the turn (the harness delivers each with a notification).
+WAIT_TOOLS = ("Agent", "Task", "Workflow")
 
 # A Bash command that installs a watcher or reads the one already there.
 WATCH_CMD_SRC = r"""
@@ -282,7 +317,40 @@ def set_stall(session_id, excerpt):
         fh.write(excerpt[:EXCERPT_CHARS])
 
 
-def watcher_gestures(transcript_path):
+def wait_in(text):
+    """A wait on an arrival or a promise to notify when done, ending `text`, or None."""
+    m = re.search(WAIT_SRC, (text or "")[-TAIL_CHARS:], FLAGS)
+    return m.group(0) if m else None
+
+
+def wait_watchers(transcript_path):
+    """What would wake this turn's wait: watcher_gestures, a subagent or workflow call and a
+    background shell job launched since the last prompt of the user."""
+    found = watcher_gestures(transcript_path, extra_tools=WAIT_TOOLS)
+    scan = JobScan()
+    try:
+        with open(transcript_path or "", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                scan.feed(line)
+    except OSError:
+        pass
+    return found + ["job " + t for t in scan.launched]
+
+
+def wait_reason_text(wait, cfg):
+    text = ("The turn ends on a wait nobody watches (\"{}\"): the result comes later, and nothing "
+            "this turn armed will wake you when it does, so the user ends up asking whether it is "
+            "done (\"pk t'es pas en pending pour me pop quand c'est fini?\"). Watch it now: fetch "
+            "the thing yourself where your tools reach it (the inbox through its API, the page, "
+            "the log) and, if it is not there yet, arm a Monitor (an until-loop on that read) or "
+            "a background job that returns when it lands, then end the turn; or wait for it "
+            "inside the turn with foreground calls. If only the user can give it, say so plainly "
+            "as his to give, with no promise to come back. (promise-gate)".format(wait))
+    suffix = cfg.get("reason_suffix")
+    return text + " " + suffix if suffix else text
+
+
+def watcher_gestures(transcript_path, extra_tools=()):
     """The watcher gestures of the main thread since the last prompt of the user: tool names, a
     Bash command matching WATCH_CMD_SRC, a Write/Edit of a file matching WATCH_FILE_SRC."""
     found = []
@@ -313,7 +381,7 @@ def watcher_gestures(transcript_path):
                 if not isinstance(b, dict) or b.get("type") != "tool_use":
                     continue
                 name, args = b.get("name"), b.get("input") if isinstance(b.get("input"), dict) else {}
-                if name in WATCH_TOOLS:
+                if name in WATCH_TOOLS or name in extra_tools:
                     found.append(name)
                 elif name == "Bash" and re.search(WATCH_CMD_SRC, str(args.get("command") or ""), FLAGS):
                     found.append("Bash: " + str(args.get("command"))[:80])
@@ -558,8 +626,20 @@ def on_stop():
         if stall and watcher_gestures(payload.get("transcript_path")):
             set_stall(trace.session_key(payload), None)
             stall = None
+    wait = None
     if not promise and not stall:
+        wait = wait_in(text)
+        if wait and wait_watchers(payload.get("transcript_path")):
+            wait = None
+    if not promise and not stall and not wait:
         trace.chain_clear(HOOK, payload)
+        return 0
+    if wait:
+        if not trace.chain_should_block(HOOK, payload, "wait: " + wait):
+            print(trace.cap_message(HOOK, "wait: " + wait))
+            return 0
+        trace.witness("stop_promise_gate", "Stop", "wait_unwatched", payload)
+        print(trace.stop_block(wait_reason_text(wait, cfg), payload, text))
         return 0
     if stall:
         if not trace.chain_should_block(HOOK, payload, "stall: " + stall):

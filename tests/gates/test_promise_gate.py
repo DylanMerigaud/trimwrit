@@ -793,3 +793,80 @@ def test_a_quoted_or_named_stall_word_is_no_stall(text):
                                   "auto - fix it", "pourquoi ca avance pas? `x.py` tourne"])
 def test_the_unquoted_ask_still_arms(text):
     assert gate.stall_in(text)
+
+
+# ---- 0.6.0: a wait nobody watches (relapse 0861, session 10d5e514, 2026-12-11) -----------------
+# The user's question, and the two finals of that session it answered and that answered it.
+STALLS_0861 = [
+    "`pk t'es pas en pendign pour me pop quand c'est fini?",                          # 0861
+    "t'en est ou? jai limpression que tu reup jamais les session, quand t'as une tache en fond "
+    "ca reviens jamais a la main session",                                            # 0671
+    "go mais pk ct a moi de te dire now? t'as pas remonter au main session?",          # 0672
+]
+FINAL_1203 = ("En clair : rien n'est encore posé, la connexion attend un code de vérification. Le "
+              "mail de connexion vient de partir vers ton adresse perso.\n\n**Suite**\n- Anthropic "
+              "vient d'envoyer un mail de connexion à ton adresse perso. Son lien affiche un code de "
+              "vérification, un contrôle que le connecteur de mail me ferme exprès.")
+FINAL_1217 = ("Parce que rien ne tourne : il n'y a aucun travail en cours dont je pourrais attendre "
+              "la fin. La pose des noms est arrêtée à la connexion du compte perso.\n\nCette "
+              "connexion demande le code de vérification du mail qu'Anthropic vient d'envoyer, et "
+              "le connecteur de mail me cache ce mail exprès. Dès ce code de vérification écrit "
+              "ici, j'enchaîne les quatre comptes et je te préviens à la fin.")
+WAITS = [FINAL_1203, FINAL_1217,
+         "Dès que la confirmation arrive dans ta boîte, je la lis et j'ajoute au livret le nom.",
+         "Dès que le mail de réservation arrive, je note l'heure et je range le PDF.",
+         "I'll let you know when the deploy is live.",
+         "Waiting for the verification email now."]
+NOT_WAITS = ["dès sa photo reçue ici, le dépôt en ligne part le jour même.",
+             "| `mx_window` (waiting on the mail-provider window) | 0 | 315 |",
+             "dès la photo du reçu, je réserve lundi.",
+             "La réponse du Delaware est attendue : dès qu'elle arrive, elle est traitée.",
+             "Fait. Les tests passent, commit abc123 poussé."]
+
+
+@pytest.mark.parametrize("text", STALLS_0861)
+def test_the_user_asking_why_nobody_waited_arms_the_stall(text):
+    assert gate.stall_in(text)
+
+
+@pytest.mark.parametrize("text", WAITS)
+def test_a_wait_is_read(text):
+    assert gate.wait_in(text)
+
+
+@pytest.mark.parametrize("text", NOT_WAITS)
+def test_no_wait_is_read(text):
+    assert gate.wait_in(text) is None
+
+
+def test_replay_1203_the_unwatched_login_wait_is_blocked(tmp_path):
+    rows_ = ([user("dylan/founder/saas/outbound/payments   prend pas merigaud et applique au 4")]
+             + tool("n1", "mcp__arc-quiet__navigate_page", {"url": "https://claude.ai/login"})
+             + [said(FINAL_1203)])
+    reason = blocked(stop_on(tmp_path, rows_, session="w1203", final=FINAL_1203))
+    assert "wait nobody watches" in reason and "Monitor" in reason
+    refusals = rows(os.path.join(str(tmp_path), "door-refusals.jsonl"))
+    assert [x["reason_class"] for x in refusals] == ["wait_unwatched"]
+
+
+def test_replay_0861_the_answer_with_no_watcher_is_blocked(tmp_path):
+    prompt(tmp_path, "w0861", STALLS_0861[0])
+    rows_ = [user(STALLS_0861[0])] + read("u1", "cat final3.md") + [said(FINAL_1217)]
+    reason = blocked(stop_on(tmp_path, rows_, session="w0861", final=FINAL_1217))
+    assert "pas en pendign" in reason or "wait nobody watches" in reason
+
+
+@pytest.mark.parametrize("gesture", [
+    tool("m1", "Monitor", {"command": "until python3 gmail_api.py find-login-code; do sleep 20; done"}),
+    tool("a1", "Agent", {"prompt": "watch the inbox", "subagent_type": "lean"}),
+    launch("b1", "bwait1", "poll the inbox for the code"),
+])
+def test_a_wait_with_something_armed_ends(tmp_path, gesture):
+    rows_ = [user("go")] + list(gesture) + [said(WAITS[2])]
+    silent(stop_on(tmp_path, rows_, session="armed", final=WAITS[2]))
+
+
+def test_a_watcher_before_the_prompt_does_not_cover_the_wait(tmp_path):
+    rows_ = ([user("go")] + tool("m0", "Monitor", {"command": "sleep 1"}) + [user("et la suite?")]
+             + [said(WAITS[3])])
+    blocked(stop_on(tmp_path, rows_, session="old", final=WAITS[3]))
