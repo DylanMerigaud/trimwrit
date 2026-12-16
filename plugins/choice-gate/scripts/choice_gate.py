@@ -365,11 +365,7 @@ def insist_path(session_id):
 
 
 def read_ledger(session_id):
-    try:
-        with open(ledger_path(session_id), encoding="utf-8") as fh:
-            return [json.loads(line) for line in fh if line.strip()]
-    except FileNotFoundError:
-        return []
+    return trace.read_jsonl(ledger_path(session_id))
 
 
 def append_ledger(session_id, texts):
@@ -378,12 +374,9 @@ def append_ledger(session_id, texts):
     bouteilles")."""
     if not texts:
         return
-    path = ledger_path(session_id)
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a", encoding="utf-8") as fh:
-        for t in texts:
-            fh.write(json.dumps({"at": trace.now_iso(), "text": t, "choice": is_choice(t)},
-                                ensure_ascii=False) + "\n")
+    trace.append_jsonl(ledger_path(session_id),
+                       [{"at": trace.now_iso(), "text": t, "choice": is_choice(t)}
+                        for t in texts])
 
 
 def set_insist(session_id, ws, clause):

@@ -371,3 +371,13 @@ def test_tavais_dit_is_a_repeat():
     spec.loader.exec_module(cg)
     ws, _ = cg.insist_words(SUBAGENT_ORDERS[1])
     assert ws[:2] == ["sous", "agent"]
+
+
+def test_a_torn_ledger_line_never_crashes_a_hook(tmp_path):
+    prompt(tmp_path, "torn", "Remove champomy")
+    (ledger,) = (tmp_path / "choices").glob("*.jsonl")
+    with open(ledger, "a", encoding="utf-8") as fh:
+        fh.write('{"at": "x", "text": "cut he{"at": "y", "text": "pas de coca", "choice": true}\n')
+    r = session_start(tmp_path, "torn", "compact")
+    assert "champomy" in r.stdout and "pas de coca" in r.stdout
+    blocked(stop(tmp_path, "torn", "- 2 champomy"))

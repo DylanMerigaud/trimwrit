@@ -408,3 +408,39 @@ def test_stop_reason_is_the_same_reason_for_an_exit_2_gate(at_home):
     assert trace.stop_reason("Rewrite.", {"session_id": "r6"}, "abc") == \
         "Rewrite. " + trace.FOCUS_RESEND
     assert trace.refused_len({"session_id": "r6"}) == 3
+
+
+# A disk-full append (ENOSPC, 2026-12-16 00:04) wrote 200 of 398 bytes, the next one glued its
+# record onto the fragment, and every later read of that session ledger crashed the hook.
+def _torn(path, whole):
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(whole) + "\n" + '{"at": "x", "text": "cut he')
+
+
+def test_append_jsonl_never_glues_onto_a_torn_line(tmp_path):
+    path = str(tmp_path / "state" / "l.jsonl")
+    trace.append_jsonl(path, [{"n": 1}])
+    _torn(path, {"n": 1})
+    trace.append_jsonl(path, [{"n": 2}])
+    with open(path, encoding="utf-8") as fh:
+        assert json.loads(fh.read().splitlines()[-1]) == {"n": 2}
+
+
+def test_read_jsonl_skips_a_torn_line_and_says_so(tmp_path, capsys):
+    path = str(tmp_path / "l.jsonl")
+    _torn(path, {"n": 1})
+    trace.append_jsonl(path, [{"n": 3}])
+    assert trace.read_jsonl(path) == [{"n": 1}, {"n": 3}]
+    assert "torn" in capsys.readouterr().err
+
+
+def test_read_jsonl_salvages_the_record_already_glued_to_a_fragment(tmp_path):
+    path = str(tmp_path / "l.jsonl")
+    _torn(path, {"n": 1})
+    with open(path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": "y", "nested": {"k": 1}}) + "\n")
+    assert trace.read_jsonl(path) == [{"n": 1}, {"at": "y", "nested": {"k": 1}}]
+
+
+def test_read_jsonl_of_a_missing_file_is_empty(tmp_path):
+    assert trace.read_jsonl(str(tmp_path / "none.jsonl")) == []

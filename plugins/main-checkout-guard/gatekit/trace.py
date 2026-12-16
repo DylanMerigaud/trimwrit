@@ -305,10 +305,60 @@ def stop_block(reason, payload=None, final_text=None):
                        "reason": stop_reason(reason, payload, final_text)}, ensure_ascii=False)
 
 
-def _append(path, row):
+def append_jsonl(path, rows, ensure_ascii=False):
+    """Append records to a JSONL file, never onto a torn line. A full disk or a killed process
+    cuts an append mid record; the next one then starts on a fresh line. The records leave in
+    one O_APPEND write, so a buffer boundary never splits them. Raises OSError."""
+    data = "".join(json.dumps(r, ensure_ascii=ensure_ascii) + "\n" for r in rows).encode("utf-8")
+    if not data:
+        return
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "a", encoding="ascii") as fh:
-        fh.write(json.dumps(row, ensure_ascii=True) + "\n")
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o666)
+    try:
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            sys.stderr.write("gatekit: torn last line in {}, appending after it\n".format(path))
+            data = b"\n" + data
+        while data:
+            data = data[os.write(fd, data):]
+    finally:
+        os.close(fd)
+
+
+def _salvage(line):
+    """The whole record glued after a torn fragment on one line, else None."""
+    at = line.find('{"', 1)
+    while at != -1:
+        try:
+            return json.loads(line[at:])
+        except ValueError:
+            at = line.find('{"', at + 1)
+    return None
+
+
+def read_jsonl(path):
+    """Every readable record of a JSONL file, [] when it does not exist. A torn line costs its
+    own record only, said on stderr: a strict read would crash every later run of the hook."""
+    rows = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for number, line in enumerate(fh, 1):
+                if not line.strip():
+                    continue
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    sys.stderr.write("gatekit: torn line {} of {}\n".format(number, path))
+                    row = _salvage(line.strip())
+                    if row is not None:
+                        rows.append(row)
+    except FileNotFoundError:
+        return []
+    return rows
+
+
+def _append(path, row):
+    append_jsonl(path, [row], ensure_ascii=True)
 
 
 def trace(hook, event, outcome, payload=None, **fields):

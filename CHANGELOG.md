@@ -1,5 +1,13 @@
 # Changelog
 
+## choice-gate 0.3.1, 2026-12-16
+
+- **A torn ledger line no longer crashes a session's hooks.** A full disk cut one append at
+  200 of 398 bytes, the next record was glued onto the fragment, and every later Stop,
+  SessionStart and PreToolUse of that session crashed on the strict read. gatekit now carries
+  `append_jsonl` (one write, on a fresh line after a torn one) and `read_jsonl` (skips the torn
+  fragment, says so, keeps the record glued to it); the health ledger appends through it too.
+
 ## Unreleased, 2026-12-03
 
 - **A bank run keeps its repeat and probe answers, stops itself on its budget, and probes in
