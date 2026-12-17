@@ -444,3 +444,104 @@ def test_read_jsonl_salvages_the_record_already_glued_to_a_fragment(tmp_path):
 
 def test_read_jsonl_of_a_missing_file_is_empty(tmp_path):
     assert trace.read_jsonl(str(tmp_path / "none.jsonl")) == []
+
+
+# ---- three refused passes per answer, whatever gates refused them ------------------------------
+# Every Stop gate runs in parallel on the same final text; each counted only its own blocks, so
+# gates taking turns refused one answer ten times. The fourth text of a chain is shown.
+def turn(text, active, session="a1"):
+    return {"session_id": session, "stop_hook_active": active, "last_assistant_message": text}
+
+
+def answer_caps(home):
+    return [r for r in rows(os.path.join(str(home), "hook-health.jsonl"))
+            if r["outcome"] == "answer_cap"]
+
+
+def test_the_fourth_refused_text_of_a_chain_is_shown(at_home):
+    gates = ["gate_a.py", "gate_b.py", "gate_c.py"]
+    for i, hook in enumerate(gates):
+        assert trace.chain_should_block(hook, turn("draft %d" % i, i > 0), "d") is True
+    assert len(trace.answer_passes(turn("draft 3", True))) == 3
+    assert trace.chain_should_block("gate_d.py", turn("draft 3", True), "open point") is False
+    assert trace.released_by() == "answer"
+    caps = answer_caps(at_home)
+    assert len(caps) == 1 and caps[0]["passes"] == 3 and caps[0]["detail"] == "open point"
+    msg = json.loads(trace.cap_message("gate_d.py", "open point"))["systemMessage"]
+    assert msg.startswith("gate_d.py: this answer was refused 3 times, it is shown")
+    assert "outcome answer_cap" in msg and msg.endswith(": open point")
+
+
+def test_two_gates_of_one_pass_count_one(at_home):
+    for i in range(3):
+        for hook in ("gate_a.py", "gate_b.py"):
+            assert trace.chain_should_block(hook, turn("pass %d" % i, i > 0), "d") is True
+    assert len(trace.answer_passes(turn("pass 2", True))) == 3
+    assert trace.chain_should_block("gate_a.py", turn("pass 3", True), "d") is False
+    assert trace.released_by() == "answer"
+
+
+PARALLEL = '''import json, os, sys, time
+sys.path.insert(0, {gates!r})
+from gatekit import trace
+trace.configure(["x", "--home", sys.argv[2]])
+payload = json.loads(sys.stdin.read())
+while not os.path.exists(sys.argv[3]):
+    time.sleep(0.001)
+print(trace.chain_should_block(sys.argv[1], payload, "d"))
+'''
+
+
+def test_parallel_gates_count_one_pass(at_home):
+    assert trace.chain_should_block("gate_a.py", turn("first", False), "d") is True
+    script = at_home / "parallel.py"
+    script.write_text(PARALLEL.format(gates=os.path.join(REPO, "gates")), encoding="utf-8")
+    go = at_home / "go"
+    procs = [subprocess.Popen([sys.executable, str(script), hook, str(at_home), str(go)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              env=clean_env())
+             for hook in ("gate_a.py", "gate_b.py")]
+    for p in procs:
+        p.stdin.write(json.dumps(turn("second", True)))
+        p.stdin.close()
+    time.sleep(0.5)
+    go.write_text("go", encoding="utf-8")
+    outs = [p.stdout.read().strip() for p in procs]
+    assert [p.wait(timeout=60) for p in procs] == [0, 0]
+    assert outs == ["True", "True"]
+    passes = trace.answer_passes(turn("second", True))
+    assert passes == [trace.pass_key(turn("first", False)), trace.pass_key(turn("second", True))]
+
+
+def test_a_new_turn_restarts_the_answer_count(at_home):
+    for i in range(3):
+        trace.chain_should_block("gate_a.py", turn("old %d" % i, i > 0), "d")
+    assert len(trace.answer_passes(turn("x", True))) == 3
+    assert trace.chain_should_block("gate_b.py", turn("new turn", False), "d") is True
+    assert trace.answer_passes(turn("new turn", False)) == [trace.pass_key(turn("new turn", 0))]
+    for i in range(2):
+        assert trace.chain_should_block("gate_b.py", turn("next %d" % i, True), "d") is True
+    assert not answer_caps(at_home)
+
+
+def test_an_identical_text_resent_ends_on_the_gate_cap(at_home):
+    for i in range(3):
+        assert trace.chain_should_block("gate_a.py", turn("same", i > 0), "d") is True
+    assert len(trace.answer_passes(turn("same", True))) == 1
+    assert trace.chain_should_block("gate_a.py", turn("same", True), "d") is False
+    assert trace.released_by() == "gate"
+    assert not answer_caps(at_home)
+    assert "3 blocks in a row" in json.loads(trace.cap_message("gate_a.py", "d"))["systemMessage"]
+
+
+def test_the_third_refusal_says_it_is_the_last(at_home):
+    reasons = []
+    for i in range(3):
+        p = turn("text %d" % i, i > 0)
+        assert trace.chain_should_block("gate_a.py", p, "d") is True
+        reasons.append(trace.stop_reason("Fix it.", p, p["last_assistant_message"]))
+    assert all(r.endswith(trace.FOCUS_RESEND) for r in reasons)
+    assert trace.LAST_REFUSAL not in reasons[0] and trace.LAST_REFUSAL not in reasons[1]
+    assert reasons[2] == "Fix it. " + trace.LAST_REFUSAL + " " + trace.FOCUS_RESEND
+    again = trace.stop_reason(reasons[2], turn("text 2", True), "text 2")
+    assert again == reasons[2]

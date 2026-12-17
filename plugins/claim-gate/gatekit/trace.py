@@ -10,6 +10,13 @@ OWN consecutive blocks inside one stop chain (`stop_hook_active` true means the 
 and at CHAIN_CAP lets the turn end, writes a `cap` row and says so in a systemMessage. A
 PreToolUse deny has no such loop, so no PreToolUse gate carries a cap.
 
+THREE REFUSALS PER ANSWER. Every Stop gate runs in parallel on the same final text, and a gate
+that passes once restarts its own count, so six gates taking turns refused one answer ten times
+(2026-12-17). chain_should_block also counts the distinct refused texts of the stop chain,
+whatever gates refused them: the fourth text is shown (an `answer_cap` row), and the third
+refusal says it is the last (LAST_REFUSAL, appended by stop_reason). The per-gate cap stays: it
+ends the loop of an identical text resent.
+
 A CRASH IS LOUD, AND THE SESSION STAYS USABLE. A gate that raises, or has not decided after its
 alarm, lets the action through (a broken hook must never brick a session), writes a `crash` or
 `timeout` row, runs the configured crash command, and prints a systemMessage the user sees. The
@@ -50,10 +57,10 @@ import traceback
 from datetime import datetime
 
 if __package__:
-    from . import config
+    from . import config, transcript
 else:  # run as a script: python3 gatekit/trace.py witness ...
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from gatekit import config  # noqa: E402
+    from gatekit import config, transcript  # noqa: E402
 
 LEDGER_NAME = "hook-health.jsonl"
 REFUSALS_NAME = "door-refusals.jsonl"
@@ -74,10 +81,21 @@ FOCUS_RESEND = ("He sees only your next message (focus mode): write the WHOLE an
 REFUSED_SUFFIX = ".refused"
 REFUSED_CHAIN_S = 120
 REFUSED_TTL_S = 3600
+# Three refused passes per answer, whatever gates refused them: the fourth text is shown. A
+# pass is its final text (every gate of one pass hashes the same last_assistant_message), the
+# keys of one stop chain sit in <session>.answer.chain, one per line.
+ANSWER_CAP = 3
+ANSWER_SUFFIX = ".answer.chain"
+LAST_REFUSAL = ("This is refusal 3 of 3 for this answer: your next message is shown to him "
+                "whatever the gates say. Hand any gesture an objection asks for that outlasts "
+                "this message to a background job or a hidden session now, then write the whole "
+                "answer again and end it with a short section, one plain line per objection of "
+                "this pass you could not clear, saying what is open and what you started for it.")
 
 _HOME = None
 _PAYLOAD = {}
 _SETTINGS = None
+_RELEASED = None
 
 
 class HookTimeout(Exception):
@@ -290,11 +308,15 @@ def clear_refused(payload=None):
 
 
 def stop_reason(reason, payload=None, final_text=None):
-    """The reason of a Stop refusal ending with FOCUS_RESEND (once), the refused text's length
+    """The reason of a Stop refusal ending with FOCUS_RESEND (once), LAST_REFUSAL before it
+    (once) when this chain already holds ANSWER_CAP refused passes, the refused text's length
     recorded (record_refused). For a gate that refuses by exit 2 with the reason on stderr."""
     text = (reason or "").rstrip()
-    if not text.endswith(FOCUS_RESEND):
-        text = (text + " " + FOCUS_RESEND) if text else FOCUS_RESEND
+    if text.endswith(FOCUS_RESEND):
+        text = text[:-len(FOCUS_RESEND)].rstrip()
+    if LAST_REFUSAL not in text and len(answer_passes(payload)) >= ANSWER_CAP:
+        text = (text + " " + LAST_REFUSAL) if text else LAST_REFUSAL
+    text = (text + " " + FOCUS_RESEND) if text else FOCUS_RESEND
     record_refused(payload, final_text)
     return text
 
@@ -429,15 +451,85 @@ def chain_path(hook, payload):
     return session_file(session_key(payload), "." + hook + ".chain")
 
 
+def pass_key(payload):
+    """The key of this pass: sha256 (16 hex) of its final text, "" when there is no text."""
+    text = transcript.final_text(payload)
+    if not isinstance(text, str) or not text:
+        return ""
+    return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def answer_path(payload):
+    return session_file(session_key(payload), ANSWER_SUFFIX)
+
+
+def answer_passes(payload):
+    """The distinct refused pass keys of this stop chain, oldest first. A file that cannot be
+    read counts as no earlier pass."""
+    try:
+        with open(answer_path(payload), encoding="utf-8", errors="replace") as fh:
+            lines = fh.read().split("\n")
+    except (OSError, ValueError):
+        return []
+    keys = []
+    for line in lines:
+        line = line.strip()
+        if line and line not in keys:
+            keys.append(line)
+    return keys
+
+
+def _answer_released(hook, payload, detail):
+    """The answer step of chain_should_block: True when this chain already holds ANSWER_CAP
+    refused passes other than this one (an `answer_cap` row is written). Otherwise this pass's
+    key is recorded (alone when a new chain starts) and False. Any error is False."""
+    try:
+        key = pass_key(payload)
+        if not key:
+            return False
+        path = answer_path(payload)
+        if not (payload or {}).get("stop_hook_active"):
+            tmp = "{}.{}.tmp".format(path, os.getpid())
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(key + "\n")
+            os.replace(tmp, path)
+            return False
+        others = [k for k in answer_passes(payload) if k != key]
+        if len(others) >= ANSWER_CAP:
+            trace(hook, "Stop", "answer_cap", payload, passes=len(others), detail=detail)
+            return True
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+        try:
+            os.write(fd, (key + "\n").encode("ascii"))
+        finally:
+            os.close(fd)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    return False
+
+
+def released_by():
+    """Why the last chain_should_block that returned False let the turn end: "answer" (this
+    answer was refused ANSWER_CAP times), "gate" (this gate blocked CHAIN_CAP times in a row),
+    or None before any."""
+    return _RELEASED
+
+
 def chain_should_block(hook, payload, detail):
-    """For a Stop gate that found a violation. True: block now. False: this gate already
-    blocked CHAIN_CAP times in a row in this stop chain, so the turn ends, a `cap` row is
-    written and the caller prints cap_message()."""
+    """For a Stop gate that found a violation. True: block now. False: the turn ends, the
+    caller prints cap_message(). Two bounds: this answer was already refused ANSWER_CAP times
+    in this stop chain, by any gates (an `answer_cap` row); or this gate already blocked
+    CHAIN_CAP times in a row (a `cap` row: an identical text resent)."""
+    global _RELEASED
+    if _answer_released(hook, payload, detail):
+        _RELEASED = "answer"
+        return False
     path = chain_path(hook, payload)
     used = _read_int(path) if (payload or {}).get("stop_hook_active") else 0
     if used >= CHAIN_CAP:
         _write_int(path, 0)
         trace(hook, "Stop", "cap", payload, blocks=used, detail=detail)
+        _RELEASED = "gate"
         return False
     _write_int(path, used + 1)
     return True
@@ -451,6 +543,11 @@ def chain_clear(hook, payload):
 
 
 def cap_message(hook, detail):
+    if released_by() == "answer":
+        return json.dumps({"systemMessage": (
+            "{}: this answer was refused {} times, it is shown with this objection open and the "
+            "miss is recorded ({}, outcome answer_cap): {}".format(
+                hook, ANSWER_CAP, ledger_path(), detail[:200]))}, ensure_ascii=False)
     return json.dumps({"systemMessage": (
         "{}: {} blocks in a row did not clear it, the turn ends anyway and the miss is recorded "
         "({}, outcome cap): {}".format(hook, CHAIN_CAP, ledger_path(), detail[:200]))},
