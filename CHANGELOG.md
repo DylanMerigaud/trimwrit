@@ -1,5 +1,29 @@
 # Changelog
 
+## gatekit: three refused passes per answer, and a draft read by every gate, 2026-12-18
+
+Every Stop plugin takes a minor version (bare-id-gate 0.8.0, choice-gate 0.4.0, claim-gate 0.8.0,
+handback-gate 0.12.0, no-em-dash 0.2.0, promise-gate 0.7.0, rule-gate 0.2.0), the other plugins a
+patch for the vendored copy.
+
+- **One answer is refused three times at most, whatever gates refuse it.** Each gate bounded only
+  its own consecutive refusals, so six gates taking turns refused one answer ten times in a row
+  (87 minutes before it was shown). gatekit now counts the refused passes of a stop chain in
+  `<session>.answer.chain` (a pass is its final text, adjacent equal texts merged, the count
+  starts again at each new turn): the third refusal says it is the last and asks for a closing
+  section naming what stays open, the fourth text is shown and each gate that still objects
+  writes an `answer_cap` row (`passes`, `key`) in the health ledger. `ANSWER_CAP`,
+  `released_by()`. The per-gate cap stays and still ends an identical text resent.
+- **`python3 gatekit/preflight.py --file DRAFT` reads a draft with every end-of-turn gate at
+  once** (the Stop hooks of the settings files and of the enabled plugins, all started together
+  under one 100 s deadline) and prints every objection: exit 1 when a gate objects, 3 when one
+  could not read the draft (a crash, a timeout, a judge error, a gatekit too old to know a draft
+  read), 0 when all pass. The payload carries `"preflight": true`; a gate then keeps no state (no
+  count, no witness row, no refused length, no ledger row) and prints the verdict of a real pass.
+  Every real refusal now names the command.
+- handback-gate and promise-gate keep none of their own state on a draft read (the prime count,
+  the stall file).
+
 ## choice-gate 0.3.1, 2026-12-16
 
 - **A torn ledger line no longer crashes a session's hooks.** A full disk cut one append at
