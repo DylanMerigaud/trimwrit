@@ -12,10 +12,10 @@ PreToolUse deny has no such loop, so no PreToolUse gate carries a cap.
 
 THREE REFUSALS PER ANSWER. Every Stop gate runs in parallel on the same final text, and a gate
 that passes once restarts its own count, so six gates taking turns refused one answer ten times
-(2026-12-17). chain_should_block also counts the distinct refused texts of the stop chain,
-whatever gates refused them: the fourth text is shown (an `answer_cap` row), and the third
-refusal says it is the last (LAST_REFUSAL, appended by stop_reason). The per-gate cap stays: it
-ends the loop of an identical text resent.
+(2026-12-17). chain_should_block also counts the refused passes of the stop chain (a pass is
+its final text, adjacent equal texts are one pass), whatever gates refused them: the fourth
+text is shown (an `answer_cap` row), and the third refusal says it is the last (LAST_REFUSAL,
+appended by stop_reason). The per-gate cap stays: it ends the loop of an identical text resent.
 
 A CRASH IS LOUD, AND THE SESSION STAYS USABLE. A gate that raises, or has not decided after its
 alarm, lets the action through (a broken hook must never brick a session), writes a `crash` or
@@ -314,6 +314,7 @@ def stop_reason(reason, payload=None, final_text=None):
     text = (reason or "").rstrip()
     if text.endswith(FOCUS_RESEND):
         text = text[:-len(FOCUS_RESEND)].rstrip()
+    # relies on the gate having called chain_should_block first (this pass already recorded)
     if LAST_REFUSAL not in text and len(answer_passes(payload)) >= ANSWER_CAP:
         text = (text + " " + LAST_REFUSAL) if text else LAST_REFUSAL
     text = (text + " " + FOCUS_RESEND) if text else FOCUS_RESEND
@@ -464,8 +465,10 @@ def answer_path(payload):
 
 
 def answer_passes(payload):
-    """The distinct refused pass keys of this stop chain, oldest first. A file that cannot be
-    read counts as no earlier pass."""
+    """The refused passes of this stop chain, oldest first: the file's lines with ADJACENT equal
+    keys merged (every gate of one pass finishes before the next pass starts, so a key equal to
+    the last line is the same pass; a key may appear twice with another one between). A file
+    that cannot be read counts as no earlier pass."""
     try:
         with open(answer_path(payload), encoding="utf-8", errors="replace") as fh:
             lines = fh.read().split("\n")
@@ -474,37 +477,61 @@ def answer_passes(payload):
     keys = []
     for line in lines:
         line = line.strip()
-        if line and line not in keys:
+        if line and (not keys or keys[-1] != line):
             keys.append(line)
     return keys
 
 
+def _reset_answer(path, key):
+    """A new stop chain: the answer file holds this pass's key alone, or nothing when the key is
+    empty. A rewrite that fails removes the file, so no earlier chain's count survives; the
+    error is raised for the caller's row."""
+    tmp = "{}.{}.tmp".format(path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(key + "\n" if key else "")
+        os.replace(tmp, path)
+    except OSError:
+        for leftover in (tmp, path):
+            try:
+                os.remove(leftover)
+            except OSError:
+                pass
+        raise
+
+
 def _answer_released(hook, payload, detail):
     """The answer step of chain_should_block: True when this chain already holds ANSWER_CAP
-    refused passes other than this one (an `answer_cap` row is written). Otherwise this pass's
-    key is recorded (alone when a new chain starts) and False. Any error is False."""
+    refused passes before this one (an `answer_cap` row is written). Otherwise this pass's key
+    is recorded (alone when a new chain starts) and False. The third text resent byte for byte
+    is the same pass as the third: it is not recorded again and ends on the per-gate cap. Any
+    error writes an `answer_error` row and is False (the per-gate verdict stands)."""
     try:
         key = pass_key(payload)
-        if not key:
-            return False
+    except (OSError, ValueError, TypeError, AttributeError):
+        key = ""
+    try:
         path = answer_path(payload)
         if not (payload or {}).get("stop_hook_active"):
-            tmp = "{}.{}.tmp".format(path, os.getpid())
-            with open(tmp, "w", encoding="utf-8") as fh:
-                fh.write(key + "\n")
-            os.replace(tmp, path)
+            _reset_answer(path, key)
             return False
-        others = [k for k in answer_passes(payload) if k != key]
-        if len(others) >= ANSWER_CAP:
-            trace(hook, "Stop", "answer_cap", payload, passes=len(others), detail=detail)
+        if not key:
+            return False
+        passes = answer_passes(payload)
+        earlier = passes[:-1] if passes and passes[-1] == key else passes
+        if len(earlier) >= ANSWER_CAP:
+            trace(hook, "Stop", "answer_cap", payload, passes=len(earlier), key=key,
+                  detail=detail)
             return True
-        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
-        try:
-            os.write(fd, (key + "\n").encode("ascii"))
-        finally:
-            os.close(fd)
-    except (OSError, ValueError, TypeError, AttributeError):
-        pass
+        if not passes or passes[-1] != key:
+            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
+            try:
+                os.write(fd, (key + "\n").encode("ascii"))
+            finally:
+                os.close(fd)
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        trace(hook, "Stop", "answer_error", payload,
+              detail="{}: {}".format(type(e).__name__, e))
     return False
 
 

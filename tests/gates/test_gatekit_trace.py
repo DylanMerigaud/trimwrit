@@ -545,3 +545,56 @@ def test_the_third_refusal_says_it_is_the_last(at_home):
     assert reasons[2] == "Fix it. " + trace.LAST_REFUSAL + " " + trace.FOCUS_RESEND
     again = trace.stop_reason(reasons[2], turn("text 2", True), "text 2")
     assert again == reasons[2]
+
+
+def test_a_first_pass_without_text_resets_the_answer_count(at_home):
+    for i, text in enumerate(["A", "B", "C"]):
+        assert trace.chain_should_block("gate_a.py", turn(text, i > 0), "d") is True
+    assert trace.chain_should_block("gate_b.py", turn("D", True), "d") is False
+    assert trace.released_by() == "answer"
+    # next turn: a first pass ending on tool calls, no final text, still refused
+    assert trace.chain_should_block("gate_a.py", turn("", False), "d") is True
+    assert trace.answer_passes(turn("", False)) == []
+    assert trace.chain_should_block("gate_a.py", turn("new answer", True), "d") is True
+
+
+def test_a_failed_reset_leaves_no_stale_count(at_home, monkeypatch):
+    for i, text in enumerate(["A", "B", "C"]):
+        assert trace.chain_should_block("gate_a.py", turn(text, i > 0), "d") is True
+
+    def boom(*_a, **_k):
+        raise OSError("disk full")
+    with monkeypatch.context() as m:
+        m.setattr(trace.os, "replace", boom)
+        assert trace.chain_should_block("gate_a.py", turn("fresh", False), "d") is True
+    assert trace.answer_passes(turn("fresh", False)) == []
+    errors = [r for r in rows(os.path.join(str(at_home), "hook-health.jsonl"))
+              if r["outcome"] == "answer_error"]
+    assert len(errors) == 1 and "disk full" in errors[0]["detail"]
+    assert trace.chain_should_block("gate_a.py", turn("next", True), "d") is True
+    assert not answer_caps(at_home)
+
+
+def test_a_text_resent_later_in_the_chain_counts_again(at_home):
+    reasons = []
+    for i, text in enumerate(["A", "B", "A"]):
+        p = turn(text, i > 0)
+        assert trace.chain_should_block("gate_%d.py" % i, p, "d") is True
+        reasons.append(trace.stop_reason("Fix it.", p, text))
+    assert trace.LAST_REFUSAL not in reasons[1]
+    assert trace.LAST_REFUSAL in reasons[2]
+    assert trace.chain_should_block("gate_9.py", turn("C", True), "d") is False
+    assert trace.released_by() == "answer"
+    caps = answer_caps(at_home)
+    assert len(caps) == 1 and caps[0]["key"] == trace.pass_key(turn("C", True))
+
+
+def test_both_gates_of_the_third_pass_say_it_is_the_last(at_home):
+    for i in range(3):
+        p = turn("pass %d" % i, i > 0)
+        got = []
+        for hook in ("gate_b.py", "gate_a.py"):
+            assert trace.chain_should_block(hook, p, "d") is True
+            got.append(trace.stop_reason("Fix it.", p, p["last_assistant_message"]))
+        last = [trace.LAST_REFUSAL in r for r in got]
+        assert last == ([True, True] if i == 2 else [False, False])
