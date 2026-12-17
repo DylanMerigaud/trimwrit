@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from gates._hook import RESEND, ROOT, eval_cases, plugin, rows, run_py, write_config
+from gates._hook import ROOT, eval_cases, plugin, refusal_end, rows, run_py, write_config
 
 NAME = "promise-gate"
 SCRIPT = "promise_gate.py"
@@ -159,7 +159,7 @@ def test_prompt_with_a_target_arms_and_a_promise_blocks_until_the_chain_cap(tmp_
         body = json.loads(out)
         assert body["decision"] == "block"
         assert "Je continue" in body["reason"] and "ne t'arrete pas" in body["reason"]
-        assert body["reason"].endswith("(promise-gate) " + RESEND)
+        assert body["reason"].endswith("(promise-gate) " + refusal_end(NAME))
     capped = json.loads(outs[3])
     assert "decision" not in capped and "did not clear it" in capped["systemMessage"]
     got = rows(os.path.join(str(tmp_path), "hook-health.jsonl"))
@@ -265,7 +265,7 @@ def test_reason_suffix_ends_the_block_reason(tmp_path):
     prompt(tmp_path, "sfx", "never stop")
     path = make_transcript(tmp_path, PROMISE)
     reason = blocked(run_py(NAME, SCRIPT, stop(path, "sfx"), tmp_path))
-    assert reason.endswith("(promise-gate) See docs/batches.md. " + RESEND)
+    assert reason.endswith("(promise-gate) See docs/batches.md. " + refusal_end(NAME))
 
 
 # ---- the eval case: the grader must separate the plugin arm from the baseline arm -------------
@@ -460,7 +460,7 @@ def test_relapse_of_2026_10_15_is_blocked_in_an_unarmed_session(tmp_path):
     reason = blocked(stop_on(tmp_path, relapse_rows()))
     assert "sont en cours" in reason
     assert TESTS_WHAT in reason and TESTS_JOB in reason
-    assert "foreground" in reason and reason.endswith("(promise-gate) " + RESEND)
+    assert "foreground" in reason and reason.endswith("(promise-gate) " + refusal_end(NAME))
     refusals = rows(os.path.join(str(tmp_path), "door-refusals.jsonl"))
     assert [(x["door"], x["reason_class"]) for x in refusals] == \
         [("stop_promise_gate", "job_pending")]
@@ -657,7 +657,7 @@ def test_replay_each_verbatim_a_turn_with_no_watcher_is_blocked(tmp_path, text):
     assert "watcher" in ctx
     rows_ = [user(text)] + read("u1", "tail -5 cron.log") + [said(STALL_FINAL)]
     reason = blocked(stop_on(tmp_path, rows_, session="stall", final=STALL_FINAL))
-    assert "noticed a stall" in reason and reason.endswith("(promise-gate) " + RESEND)
+    assert "noticed a stall" in reason and reason.endswith("(promise-gate) " + refusal_end(NAME))
 
 
 def test_replay_of_0633_is_blocked_and_counted(tmp_path):

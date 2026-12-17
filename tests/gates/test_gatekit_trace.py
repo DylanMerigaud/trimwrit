@@ -15,6 +15,12 @@ SRC = os.path.join(REPO, "gates", "gatekit")
 sys.path.insert(0, os.path.join(REPO, "gates"))
 from gatekit import trace  # noqa: E402
 
+# every real Stop refusal names the preflight command of the gatekit copy that refused (in a
+# whole run `gatekit` may resolve to a plugin's vendored copy, identical but elsewhere)
+HINT = ("Before you resend, read the draft with every end-of-turn gate at once: "
+        "`python3 {} --file DRAFT`.".format(
+            os.path.join(os.path.dirname(os.path.abspath(trace.__file__)), "preflight.py")))
+
 GATE = '''import json, os, sys
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, PLUGIN_ROOT)
@@ -354,7 +360,8 @@ def at_home(tmp_path, monkeypatch):
 
 def test_stop_block_appends_the_resend_sentence_once(at_home):
     body = json.loads(trace.stop_block("Fix it. (x-gate)", {"session_id": "r1"}))
-    assert body == {"decision": "block", "reason": "Fix it. (x-gate) " + trace.FOCUS_RESEND}
+    assert body == {"decision": "block",
+                    "reason": "Fix it. (x-gate) " + HINT + " " + trace.FOCUS_RESEND}
     again = json.loads(trace.stop_block(body["reason"], {"session_id": "r1"}))
     assert again["reason"] == body["reason"]
     assert again["reason"].count(trace.FOCUS_RESEND) == 1
@@ -387,7 +394,7 @@ def test_an_old_record_is_neither_read_nor_kept(at_home):
 
 def test_stop_block_works_with_no_session_and_no_text(at_home):
     body = json.loads(trace.stop_block("Plain.", None, "some refused text"))
-    assert body["reason"] == "Plain. " + trace.FOCUS_RESEND
+    assert body["reason"] == "Plain. " + HINT + " " + trace.FOCUS_RESEND
     assert trace.refused_len(None) is None
     assert not [f for f in os.listdir(trace.state_dir()) if f.endswith(".refused")]
     json.loads(trace.stop_block("Plain.", {"session_id": "r4"}, ""))
@@ -406,7 +413,7 @@ def test_an_unwritable_state_dir_records_nothing_and_never_raises(at_home, monke
 
 def test_stop_reason_is_the_same_reason_for_an_exit_2_gate(at_home):
     assert trace.stop_reason("Rewrite.", {"session_id": "r6"}, "abc") == \
-        "Rewrite. " + trace.FOCUS_RESEND
+        "Rewrite. " + HINT + " " + trace.FOCUS_RESEND
     assert trace.refused_len({"session_id": "r6"}) == 3
 
 
@@ -542,7 +549,7 @@ def test_the_third_refusal_says_it_is_the_last(at_home):
         reasons.append(trace.stop_reason("Fix it.", p, p["last_assistant_message"]))
     assert all(r.endswith(trace.FOCUS_RESEND) for r in reasons)
     assert trace.LAST_REFUSAL not in reasons[0] and trace.LAST_REFUSAL not in reasons[1]
-    assert reasons[2] == "Fix it. " + trace.LAST_REFUSAL + " " + trace.FOCUS_RESEND
+    assert reasons[2] == "Fix it. " + HINT + " " + trace.LAST_REFUSAL + " " + trace.FOCUS_RESEND
     again = trace.stop_reason(reasons[2], turn("text 2", True), "text 2")
     assert again == reasons[2]
 
@@ -598,3 +605,61 @@ def test_both_gates_of_the_third_pass_say_it_is_the_last(at_home):
             got.append(trace.stop_reason("Fix it.", p, p["last_assistant_message"]))
         last = [trace.LAST_REFUSAL in r for r in got]
         assert last == ([True, True] if i == 2 else [False, False])
+
+
+# ---- preflight: every gate reads a draft at once, with no bookkeeping --------------------------
+
+
+def test_a_real_refusal_names_the_preflight_command(at_home):
+    assert HINT.startswith(trace.PREFLIGHT_HINT.split("{path}")[0])
+    assert os.path.isfile(os.path.join(SRC, "preflight.py"))
+    assert os.path.isfile(HINT.split("`python3 ")[1].split(" --file")[0])
+    reasons = []
+    for i in range(3):
+        p = turn("text %d" % i, i > 0, session="h1")
+        assert trace.chain_should_block("gate_a.py", p, "d") is True
+        reasons.append(trace.stop_reason("Fix it.", p, p["last_assistant_message"]))
+    assert reasons[0] == "Fix it. " + HINT + " " + trace.FOCUS_RESEND
+    assert reasons[2] == ("Fix it. " + HINT + " " + trace.LAST_REFUSAL + " "
+                          + trace.FOCUS_RESEND)
+    again = trace.stop_reason(reasons[2], turn("text 2", True, session="h1"), "text 2")
+    assert again == reasons[2] and again.count(HINT) == 1
+    # a reason that already carries the last-refusal sentence gets the hint before it
+    assert trace.stop_reason("Fix it. " + trace.LAST_REFUSAL, {"session_id": "h2"}) == \
+        "Fix it. " + HINT + " " + trace.LAST_REFUSAL + " " + trace.FOCUS_RESEND
+    assert json.loads(trace.stop_block("Plain.", None))["reason"] == \
+        "Plain. " + HINT + " " + trace.FOCUS_RESEND
+
+
+def test_preflight_counts_nothing(at_home, capsys):
+    for i in range(3):  # a real chain already at the answer cap
+        trace.chain_should_block("gate_a.py", turn("real %d" % i, i > 0, session="p1"), "d")
+    before = sorted(os.path.join(d, f) for d, _, fs in os.walk(str(at_home)) for f in fs)
+    sizes = {f: os.path.getsize(f) for f in before}
+    draft = dict(turn("a draft", True, session="p1"), preflight=True)
+    assert trace.is_preflight(draft) is True
+    assert trace.is_preflight(dict(draft, preflight="true")) is False
+    assert trace.is_preflight(dict(draft, preflight=1)) is False
+    assert trace.is_preflight(turn("a draft", True)) is False
+    for _ in range(5):
+        assert trace.chain_should_block("gate_b.py", draft, "d") is True
+    trace.chain_clear("gate_a.py", draft)
+    assert trace.witness("door", "Stop", "cls", draft) is False
+    assert trace.record_refused(draft, "x" * 50) is False
+    trace.clear_refused(draft)
+    reason = trace.stop_reason("Fix it.", draft, "a draft")
+    assert reason == "Fix it. " + trace.FOCUS_RESEND
+    trace.remember(draft)
+    assert trace.is_preflight() is True
+    trace.trace("gate_b.py", "Stop", "judge_error", None, detail="no key")
+    err = capsys.readouterr().err
+    row = json.loads(err.split("preflight-trace: ", 1)[1].splitlines()[0])
+    assert row["outcome"] == "judge_error" and row["detail"] == "no key"
+    assert trace.autofix("gate_b.py", ok=False, detail="x") != "spawned"
+    trace.recovered("gate_b.py")
+    assert trace.crashed("gate_b.py", "Stop", "crash", "boom") == 3
+    assert "boom" in json.loads(capsys.readouterr().out)["systemMessage"]
+    after = sorted(os.path.join(d, f) for d, _, fs in os.walk(str(at_home)) for f in fs)
+    assert after == before and {f: os.path.getsize(f) for f in after} == sizes
+    assert trace.refused_len(draft) is None
+    assert len(trace.answer_passes(draft)) == 3

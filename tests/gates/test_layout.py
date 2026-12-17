@@ -24,6 +24,10 @@ SCHEMA = "https://json.schemastore.org/claude-code-plugin-manifest.json"
 REPO = "https://github.com/DylanMerigaud/trimwrit"
 COMMAND = re.compile(r'^(python3|bash) "\$\{CLAUDE_PLUGIN_ROOT\}/scripts/[\w.-]+\.(py|sh)"(?: --(?!home\b)[\w-]+)?$')
 ALLOWED_ENV = {"CLAUDE_SESSION_ID", "CLAUDE_PROJECT_DIR", "CLAUDE_PLUGIN_DATA"}
+# preflight.py is no gate but the command that starts them: it reads the session id a command
+# run by Claude Code gets, and hands its whole environment to the gates it starts (<dynamic>).
+LAUNCHER_ENV = {os.path.join("gates", "gatekit", "preflight.py"):
+                {"CLAUDE_CODE_SESSION_ID", "<dynamic>"}}
 REMOVED_SWITCHES = ("AUTO_WORKTREE_ROSTER", "COCKPIT_NO_STOP_GATE", "no-stop-gate",
                     "CLAUDE_ALLOW_DASH")
 
@@ -283,7 +287,8 @@ def test_bash_reads_only_declared_environment(path):
 
 @pytest.mark.parametrize("path", gate_sources(), ids=lambda p: os.path.relpath(p, ROOT))
 def test_gate_reads_only_declared_environment(path):
-    assert env_names(path) <= ALLOWED_ENV, sorted(env_names(path) - ALLOWED_ENV)
+    allowed = ALLOWED_ENV | LAUNCHER_ENV.get(os.path.relpath(path, ROOT), set())
+    assert env_names(path) <= allowed, sorted(env_names(path) - allowed)
 
 
 def test_no_removed_switch_is_named_anywhere():

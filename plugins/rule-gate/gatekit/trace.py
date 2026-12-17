@@ -38,6 +38,13 @@ stop_reason() for a gate that refuses by exit 2) ends every Stop refusal on FOCU
 records the refused text's length in <session>.refused; refused_len() reads it back for a gate
 that refuses a re-answer much shorter than what was refused, clear_refused() drops it.
 
+EVERY GATE READS A DRAFT AT ONCE. A model learnt the objections one refused answer at a time.
+preflight.py (next to this file) runs every Stop gate on a draft with `"preflight": true` in the
+payload (exactly the boolean, never an environment variable): the verdict is the real one, only
+the bookkeeping goes (no count, no witness row, no ledger row, no state file, no crash command;
+a crash exits 3 and a health row is printed on stderr, `preflight-trace: <row>`). A real refusal
+names the command (PREFLIGHT_HINT, appended by stop_reason); nothing else changes on a real pass.
+
 WHERE THINGS GO is configuration, section "trace" of trimwrit-gates.json:
   ledger            the health JSONL (default: the plugin's data directory)
   witness_module    a Python file exposing log(door, event, reason_class, session_id) that
@@ -91,6 +98,12 @@ LAST_REFUSAL = ("This is refusal 3 of 3 for this answer: your next message is sh
                 "this message to a background job or a hidden session now, then write the whole "
                 "answer again and end it with a short section, one plain line per objection of "
                 "this pass you could not clear, saying what is open and what you started for it.")
+# Every real Stop refusal names the command that reads a draft with every gate at once.
+PREFLIGHT_HINT = ("Before you resend, read the draft with every end-of-turn gate at once: "
+                  "`python3 {path} --file DRAFT`.")
+PREFLIGHT_KEY = "preflight"
+PREFLIGHT_TRACE = "preflight-trace: "
+PREFLIGHT_CRASH_EXIT = 3
 
 _HOME = None
 _PAYLOAD = {}
@@ -204,8 +217,25 @@ def refusals_path():
 
 def state_dir():
     d = os.path.join(_HOME, "state") if _HOME else os.path.join(tempfile.gettempdir(), STATE_NAME)
-    os.makedirs(d, exist_ok=True)
+    if not is_preflight():  # a read in preflight creates nothing
+        os.makedirs(d, exist_ok=True)
     return d
+
+
+def is_preflight(payload=None):
+    """True when the payload's `preflight` is exactly True (the payload `remember`ed when none
+    is given): a draft read by preflight.py, whose bookkeeping is skipped."""
+    p = payload if isinstance(payload, dict) else _PAYLOAD
+    return (p or {}).get(PREFLIGHT_KEY) is True
+
+
+def _quiet(payload=None):
+    """No bookkeeping: the given payload or the remembered one is a preflight read."""
+    return is_preflight(payload) or is_preflight()
+
+
+def preflight_path():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "preflight.py")
 
 
 def remember(payload):
@@ -256,8 +286,8 @@ def refused_path(payload=None):
 def record_refused(payload, final_text):
     """Write {"len": n, "at": iso} for the refused final text; within REFUSED_CHAIN_S of an
     earlier record (the same stop chain) the larger length is kept. No session key, an empty
-    text or an unwritable state directory records nothing and never raises."""
-    if not isinstance(final_text, str) or not final_text:
+    text, an unwritable state directory or a preflight read records nothing and never raises."""
+    if _quiet(payload) or not isinstance(final_text, str) or not final_text:
         return False
     try:
         path = refused_path(payload)
@@ -299,6 +329,8 @@ def refused_len(payload=None):
 
 
 def clear_refused(payload=None):
+    if _quiet(payload):
+        return
     try:
         path = refused_path(payload)
         if path:
@@ -307,17 +339,31 @@ def clear_refused(payload=None):
         pass
 
 
+def _add(text, part):
+    return (text + " " + part) if text else part
+
+
 def stop_reason(reason, payload=None, final_text=None):
-    """The reason of a Stop refusal ending with FOCUS_RESEND (once), LAST_REFUSAL before it
-    (once) when this chain already holds ANSWER_CAP refused passes, the refused text's length
-    recorded (record_refused). For a gate that refuses by exit 2 with the reason on stderr."""
+    """The reason of a Stop refusal, in this order: the reason, PREFLIGHT_HINT, LAST_REFUSAL
+    when this chain already holds ANSWER_CAP refused passes, FOCUS_RESEND; each once, however
+    often the reason comes back through here. The refused text's length is recorded
+    (record_refused). In preflight only FOCUS_RESEND is added (the reader cuts there) and
+    nothing is recorded. For a gate that refuses by exit 2 with the reason on stderr."""
     text = (reason or "").rstrip()
     if text.endswith(FOCUS_RESEND):
         text = text[:-len(FOCUS_RESEND)].rstrip()
-    # relies on the gate having called chain_should_block first (this pass already recorded)
-    if LAST_REFUSAL not in text and len(answer_passes(payload)) >= ANSWER_CAP:
-        text = (text + " " + LAST_REFUSAL) if text else LAST_REFUSAL
-    text = (text + " " + FOCUS_RESEND) if text else FOCUS_RESEND
+    if not _quiet(payload):
+        hint = PREFLIGHT_HINT.format(path=preflight_path())
+        if PREFLIGHT_HINT.split("{path}")[0] not in text:  # any copy's hint counts as there
+            if LAST_REFUSAL in text:  # the hint goes before it, never after
+                head = text[:text.index(LAST_REFUSAL)].rstrip()
+                text = _add(_add(head, hint), text[text.index(LAST_REFUSAL):])
+            else:
+                text = _add(text, hint)
+        # relies on the gate having called chain_should_block first (this pass already recorded)
+        if LAST_REFUSAL not in text and len(answer_passes(payload)) >= ANSWER_CAP:
+            text = _add(text, LAST_REFUSAL)
+    text = _add(text, FOCUS_RESEND)
     record_refused(payload, final_text)
     return text
 
@@ -385,7 +431,9 @@ def _append(path, row):
 
 
 def trace(hook, event, outcome, payload=None, **fields):
-    """Append one health row. True when written; an unwritable ledger says so on stderr."""
+    """Append one health row. True when written; an unwritable ledger says so on stderr. In
+    preflight the row is printed on stderr (PREFLIGHT_TRACE, one JSON line), never written:
+    the reader takes an `*_error` outcome as a gate that did not read."""
     p = payload if isinstance(payload, dict) else _PAYLOAD
     row = {"at": now_iso(), "hook": hook, "event": event, "outcome": outcome,
            "session": session_key(p), "cwd": (p or {}).get("cwd") or os.getcwd()}
@@ -393,6 +441,9 @@ def trace(hook, event, outcome, payload=None, **fields):
         if isinstance(v, str) and len(v) > DETAIL_MAX:
             v = v[:DETAIL_MAX]
         row[k] = v
+    if _quiet(payload):
+        sys.stderr.write(PREFLIGHT_TRACE + json.dumps(row, ensure_ascii=True) + "\n")
+        return False
     try:
         _append(ledger_path(), row)
         return True
@@ -411,7 +462,10 @@ def witness_script():
 
 def witness(door, event, reason_class, payload=None, script=None):
     """Count one refusal. The door already decided: a witness that cannot be reached changes
-    nothing here. `script` lets a caller name a module explicitly."""
+    nothing here. `script` lets a caller name a module explicitly. A preflight read counts
+    nothing."""
+    if _quiet(payload):
+        return False
     sid = session_key(payload) or None
     script = script or witness_script()
     if script:
@@ -546,8 +600,11 @@ def chain_should_block(hook, payload, detail):
     """For a Stop gate that found a violation. True: block now. False: the turn ends, the
     caller prints cap_message(). Two bounds: this answer was already refused ANSWER_CAP times
     in this stop chain, by any gates (an `answer_cap` row); or this gate already blocked
-    CHAIN_CAP times in a row (a `cap` row: an identical text resent)."""
+    CHAIN_CAP times in a row (a `cap` row: an identical text resent). A preflight read is
+    always True and writes nothing: the draft hears every objection, no count moves."""
     global _RELEASED
+    if _quiet(payload):
+        return True
     if _answer_released(hook, payload, detail):
         _RELEASED = "answer"
         return False
@@ -563,6 +620,8 @@ def chain_should_block(hook, payload, detail):
 
 
 def chain_clear(hook, payload):
+    if _quiet(payload):
+        return
     try:
         os.remove(chain_path(hook, payload))
     except OSError:
@@ -595,7 +654,9 @@ def crash_command():
 
 def autofix(hook, ok, detail=""):
     """Run the configured crash command, detached: the session never waits on it. Returns a
-    short status for the ledger row."""
+    short status for the ledger row. Nothing runs in preflight."""
+    if _quiet():
+        return "not run (preflight)"
     cmd = crash_command()
     if not cmd:
         return "no crash command configured"
@@ -614,25 +675,33 @@ def autofix(hook, ok, detail=""):
 
 
 def crashed(hook, event, kind, detail):
-    """The one exit of a broken gate: ledger row, crash command, a visible systemMessage, 0."""
-    status = autofix(hook, ok=False, detail="{} {}: {}".format(hook, kind, detail))
-    trace(hook, event, kind, None, detail=detail, autofix=status)
-    try:
-        with open(_crash_marker(hook), "w", encoding="utf-8") as fh:
-            fh.write(now_iso())
-    except OSError:
-        pass
+    """The one exit of a broken gate: ledger row, crash command, a visible systemMessage, 0.
+    In preflight: the systemMessage alone and PREFLIGHT_CRASH_EXIT, so the reader tells a
+    broken gate from a passing one."""
+    quiet = _quiet()
+    if not quiet:
+        status = autofix(hook, ok=False, detail="{} {}: {}".format(hook, kind, detail))
+        trace(hook, event, kind, None, detail=detail, autofix=status)
+        try:
+            with open(_crash_marker(hook), "w", encoding="utf-8") as fh:
+                fh.write(now_iso())
+        except OSError:
+            pass
+    else:
+        status = autofix(hook, ok=False)
     print(json.dumps({"systemMessage": (
         "{} {} ({}): this {} goes on UNGUARDED. Recorded in {} (crash command: {}).".format(
             hook, "crashed" if kind == "crash" else "timed out", detail[-200:],
             "turn" if event == "Stop" else "call", ledger_path(), status))},
         ensure_ascii=False))
     sys.stdout.flush()
-    return 0
+    return PREFLIGHT_CRASH_EXIT if quiet else 0
 
 
 def recovered(hook):
-    """After a clean run: if the last run crashed, record the recovery."""
+    """After a clean run: if the last run crashed, record the recovery. Not in preflight."""
+    if _quiet():
+        return
     marker = _crash_marker(hook)
     if not os.path.exists(marker):
         return
