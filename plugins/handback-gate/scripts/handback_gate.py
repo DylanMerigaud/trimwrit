@@ -1004,6 +1004,8 @@ def prime_state(payload):
 
 
 def _write_prime(payload, state):
+    if trace.is_preflight(payload):
+        return  # a draft read by preflight.py keeps no state
     with open(prime_path(payload), "w", encoding="utf-8") as fh:
         json.dump(state, fh, ensure_ascii=False)
 

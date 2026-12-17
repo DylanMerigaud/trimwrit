@@ -518,3 +518,11 @@ def test_an_unguarded_message_is_a_gate_that_did_not_read(fx, capsys):
     out = capsys.readouterr().out.strip().splitlines()
     assert code == 3
     assert out[1].startswith("- {}: did not read (".format(early)) and "UNGUARDED" in out[1]
+
+
+def test_a_hash_in_a_path_and_a_shell_wrapper_are_read(tmp_path):
+    project = str(tmp_path)
+    assert preflight.py_names("python3 /a/b#c/x.py", "", project) == ["/a/b#c/x.py"]
+    wrapped = preflight.py_names("bash -c 'python3 \"$CLAUDE_PROJECT_DIR/x.py\"; true'", "",
+                                 project)
+    assert wrapped == [project + "/x.py"]

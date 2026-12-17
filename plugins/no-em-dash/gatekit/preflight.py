@@ -172,6 +172,7 @@ def py_names(command, plugin_root, project, claude_dir=None):
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # a `#` inside a path is not a comment
         words = list(lexer)
     except ValueError:
         return PY_PATH.findall(expand(command, plugin_root, project, claude_dir))
@@ -181,6 +182,8 @@ def py_names(command, plugin_root, project, claude_dir=None):
         word = expand(word, plugin_root, project, claude_dir)
         if word.endswith(".py"):
             names.append(word)
+    if not names:  # a wrapper such as bash -c '...' holds the path inside one word
+        names = PY_PATH.findall(expand(command, plugin_root, project, claude_dir))
     return names
 
 

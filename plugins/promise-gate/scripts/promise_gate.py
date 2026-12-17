@@ -305,6 +305,8 @@ def stall_excerpt(session_id):
 
 
 def set_stall(session_id, excerpt):
+    if trace.is_preflight():
+        return  # a draft read by preflight.py keeps no state
     path = stall_path(session_id)
     if excerpt is None:
         try:
