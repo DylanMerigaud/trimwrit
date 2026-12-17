@@ -245,7 +245,8 @@ def _past_wrappers(cmd, i):
         elif base == "env":
             i += 1
             while i < len(cmd) and (cmd[i].startswith("-") or ASSIGN.match(cmd[i])):
-                i += 2 if cmd[i] in ("-u", "-C", "-S") else 1
+                # -S splits its value into words: what follows is the command, not a value
+                i += 2 if cmd[i] in ("-u", "-C") else 1
         elif base == "nice":
             i = _skip_options(cmd, i + 1, ("-n",))
         elif base == "timeout":
@@ -285,8 +286,8 @@ def _scan(command, plugin_root, project, claude_dir=None, depth=0):
     all expanded. A word is a gate path only as the script argument of `python`, `python3`,
     `python3.x` or a path ending in one (after any prefix wrapper, _past_wrappers), directly or
     through a variable the command assigned; `sh|bash|zsh` with a flag holding `c` is read
-    inside. The third list is the backstop's: argument words ending in .py that hold no
-    whitespace (so no echo message). A command the split cannot read falls back to a regex on
+    inside. The third list is the backstop's: command words and argument words ending in .py
+    that hold no whitespace (so no echo message). A command the split cannot read falls back to a regex on
     its text."""
     try:
         words = _words(command)
@@ -310,7 +311,8 @@ def _scan(command, plugin_root, project, claude_dir=None, depth=0):
         if i >= len(cmd):
             continue
         base, args = os.path.basename(value(cmd[i])), cmd[i + 1:]
-        others += [value(a) for a in args
+        # the backstop's words: the command word itself (a gate run directly) and its arguments
+        others += [value(a) for a in cmd[i:]
                    if not any(c.isspace() for c in a) and value(a).endswith(".py")]
         shell_flag = [k for k, a in enumerate(args)
                       if a.startswith("-") and not a.startswith("--") and "c" in a[1:]]
@@ -357,9 +359,9 @@ def _abs(name, project):
 def gate_file(command, plugin_root, project, claude_dir=None):
     """("gate", file) for a gatekit Stop gate, ("missing", file) for a .py it runs that does
     not exist, ("skipped", why) for any other hook, a missing file the command itself tests
-    for (its own guard) included; ("unknown", file) when no interpreter call names a gate but an
-    argument of the command is an existing gate file (a form the scanner does not know: never
-    read as clean)."""
+    for (its own guard) included; ("unknown", file) when no interpreter call names a gate but
+    the command word or an argument is an existing gate file (a form the scanner does not know,
+    a gate run directly: never read as clean)."""
     names, guarded, others = _scan(command, plugin_root, project, claude_dir)
     if not names:
         for other in others:

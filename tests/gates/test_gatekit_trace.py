@@ -817,3 +817,42 @@ def test_two_gates_of_the_first_pass_of_a_turn_leave_the_same_file(at_home):
     assert files[0] == files[1]
     assert files[0][:2] == [trace.ANSWER_HEAD, key] and files[0][3:] == [key]
     assert files[0][2] == trace.transcript.last_typed_row_id(str(t)) != ""
+
+
+def _append_rows(path, *rows_):
+    with open(str(path), "a", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in rows_))
+
+
+def test_a_turn_started_by_a_peer_message_starts_a_new_chain(at_home):
+    t = at_home / "t.jsonl"
+    typed(t, "u1")
+    for i, text in enumerate(["Done.", "B", "C"]):
+        assert trace.chain_should_block("gate_a.py", in_turn(text, i > 0, t), "d") is True
+    assert trace.chain_should_block("gate_b.py", in_turn("D", True, t), "d") is False
+    # the next turn starts on another session's message, a harness row with an origin
+    _append_rows(t, {"type": "user", "uuid": "peer-1", "isMeta": True,
+                     "origin": {"kind": "peer"}, "message": {"content": "from a peer"}})
+    reasons = []
+    for i, text in enumerate(["Done.", "B2", "C2"]):
+        p = in_turn(text, i > 0, t)
+        assert trace.chain_should_block("gate_c.py", p, "d") is True, text
+        reasons.append(trace.stop_reason("Fix it.", p, text))
+    assert trace.LAST_REFUSAL not in reasons[0] and trace.LAST_REFUSAL not in reasons[1]
+    assert trace.LAST_REFUSAL in reasons[2]
+    _append_rows(t, {"type": "user", "uuid": "notice-1", "isMeta": True,
+                     "turnOrigin": "notice", "message": {"content": "a notice"}})
+    assert trace.transcript.last_typed_row_id(str(t)) != ""
+
+
+def test_a_stop_feedback_row_does_not_change_the_turn(at_home):
+    t = at_home / "t.jsonl"
+    typed(t, "u1")
+    before = trace.transcript.last_typed_row_id(str(t))
+    _append_rows(t, {"type": "user", "uuid": "fb-1", "isMeta": True,
+                     "hookFeedback": {"event": "Stop"},
+                     "message": {"content": "Stop hook feedback: no"}},
+                 {"type": "user", "uuid": "fb-2", "isMeta": True, "origin": {"kind": "hook"},
+                  "hookFeedback": {"event": "Stop"},
+                  "message": {"content": "Stop hook feedback: again"}})
+    assert trace.transcript.last_typed_row_id(str(t)) == before != ""

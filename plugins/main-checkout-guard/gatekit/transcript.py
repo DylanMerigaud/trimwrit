@@ -48,11 +48,23 @@ def _typed(row):
     return False
 
 
+def _starts_turn(row):
+    """A row that starts a turn: one a person typed (_typed), or a harness row (isMeta) that
+    carries `origin` or `turnOrigin` and no `hookFeedback`: another session's message or a
+    cross-session notice opens a turn too. A Stop feedback row (hookFeedback) never does."""
+    if _typed(row):
+        return True
+    return bool(row.get("type") == "user" and not row.get("isSidechain") and row.get("isMeta")
+                and (row.get("origin") or row.get("turnOrigin"))
+                and not row.get("hookFeedback"))
+
+
 def last_typed_row_id(transcript_path, tail_bytes=TYPED_TAIL_BYTES):
-    """A short id of the last row a person typed in the transcript's last `tail_bytes` (its
-    uuid, else its timestamp, else the line itself, hashed to 12 hex): every gate of one pass
-    reads the same, a new turn reads another. "" when there is no transcript, no such row in
-    the tail, or any error: the file is never read whole (transcripts reach 60 MB)."""
+    """A short id of the last row that started a turn (_starts_turn) in the transcript's last
+    `tail_bytes` (its uuid, else its timestamp, else the line itself, hashed to 12 hex): every
+    gate of one pass reads the same, a new turn reads another. "" when there is no transcript,
+    no such row in the tail, or any error: the file is never read whole (transcripts reach
+    60 MB)."""
     try:
         with open(transcript_path, "rb") as fh:
             fh.seek(0, 2)
@@ -71,7 +83,7 @@ def last_typed_row_id(transcript_path, tail_bytes=TYPED_TAIL_BYTES):
             row = json.loads(line)
         except ValueError:
             continue
-        if isinstance(row, dict) and _typed(row):
+        if isinstance(row, dict) and _starts_turn(row):
             stable = row.get("uuid") or row.get("timestamp") or line.strip()
             return hashlib.sha256(str(stable).encode("utf-8", "replace")).hexdigest()[:12]
     return ""

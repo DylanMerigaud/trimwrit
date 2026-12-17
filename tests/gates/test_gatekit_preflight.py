@@ -647,3 +647,21 @@ def test_a_gate_that_fails_before_acknowledging_says_how(fx, capsys):
     assert code == 3
     assert out[1] == ("- {}: did not read (it did not acknowledge the draft read: exit 1, "
                       "ImportError: no gatekit here)".format(early))
+
+
+@pytest.mark.parametrize("form", ['{p}', 'exec {p}', 'uv run {p}', 'uv run --script {p}',
+                                  '"$CLAUDE_PROJECT_DIR/.claude/x.py"'])
+def test_a_gate_run_as_the_command_word_did_not_read(fx, capsys, form):
+    blocker = gate(fx["gates"] / "word_gate.py", word="blocked")
+    in_project = gate(fx["project"] / ".claude" / "x.py", word="blocked")
+    command = form.format(p=blocker)
+    want = in_project if "CLAUDE_PROJECT_DIR" in form else blocker
+    assert preflight.gate_file(command, "", str(fx["project"])) == ("unknown", want)
+    assert run(fx, "blocked", entries=[entry(command)]) == 3
+    assert capsys.readouterr().out.strip().splitlines()[1] == \
+        "- {}: did not read (command form not understood)".format(want)
+
+
+def test_env_dash_s_still_reads_the_interpreter(fx):
+    assert preflight.py_names("/usr/bin/env -S python3 -u /x/a.py", "",
+                              str(fx["project"])) == ["/x/a.py"]
