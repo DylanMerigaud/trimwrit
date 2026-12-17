@@ -738,3 +738,82 @@ def test_a_file_of_keys_only_is_an_old_chain_never_a_crash(at_home):
     assert trace.answer_passes(p) == [trace.pass_key(p)]
     assert not [r for r in rows(os.path.join(str(at_home), "hook-health.jsonl"))
                 if r["outcome"] in ("answer_cap", "answer_error")]
+
+
+# ---- the chain's head names its turn: the same first text in a new turn is a new chain ---------
+def typed(path, uuid, text="go on"):
+    """Append a row the person typed, then a tool result and a stop hook feedback row (both of
+    type user, neither typed)."""
+    rows_ = [{"type": "user", "uuid": uuid, "message": {"content": text}},
+             {"type": "user", "uuid": uuid + "-tr", "message": {"content": [
+                 {"type": "tool_result", "tool_use_id": "t", "content": "ok"}]}},
+             {"type": "user", "uuid": uuid + "-meta", "isMeta": True,
+              "message": {"content": "Stop hook feedback: no"}}]
+    with open(str(path), "a", encoding="utf-8") as fh:
+        fh.write("".join(json.dumps(r) + "\n" for r in rows_))
+
+
+def in_turn(text, active, transcript):
+    return dict(turn(text, active), transcript_path=str(transcript))
+
+
+def test_the_same_first_text_in_a_new_turn_starts_a_new_chain(at_home):
+    t = at_home / "t.jsonl"
+    typed(t, "u1")
+    for i, text in enumerate(["Done.", "B", "C"]):
+        assert trace.chain_should_block("gate_a.py", in_turn(text, i > 0, t), "d") is True
+    assert trace.chain_should_block("gate_b.py", in_turn("D", True, t), "d") is False
+    typed(t, "u2")  # the next turn, within the 120 s of the first pass
+    reasons = []
+    for i, text in enumerate(["Done.", "B2", "C2"]):
+        p = in_turn(text, i > 0, t)
+        assert trace.chain_should_block("gate_c.py", p, "d") is True, text
+        reasons.append(trace.stop_reason("Fix it.", p, text))
+    assert trace.LAST_REFUSAL not in reasons[0] and trace.LAST_REFUSAL not in reasons[1]
+    assert trace.LAST_REFUSAL in reasons[2]
+
+
+def test_a_slow_first_pass_gate_of_the_same_turn_keeps_the_later_keys(at_home):
+    t = at_home / "t.jsonl"
+    typed(t, "u1")
+    first = in_turn("one", False, t)
+    assert trace.chain_should_block("gate_a.py", first, "d") is True
+    second = in_turn("two", True, t)
+    assert trace.chain_should_block("gate_b.py", second, "d") is True
+    with open(str(t), "a", encoding="utf-8") as fh:  # pass 2's own tool rows
+        fh.write(json.dumps({"type": "user", "uuid": "x", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "t2", "content": "ok"}]}}) + "\n")
+    assert trace.chain_should_block("gate_c.py", first, "d") is True
+    trace.chain_clear("gate_d.py", first)
+    assert len(trace.answer_passes(second)) == 2
+
+
+def test_an_unreadable_transcript_keeps_the_key_only_rule(at_home):
+    gone = at_home / "missing.jsonl"
+    first = in_turn("one", False, gone)
+    assert trace.chain_should_block("gate_a.py", first, "d") is True
+    assert trace.chain_should_block("gate_b.py", in_turn("two", True, gone), "d") is True
+    trace.chain_clear("gate_d.py", first)
+    assert len(trace.answer_passes(in_turn("two", True, gone))) == 2
+    assert trace.transcript.last_typed_row_id(str(gone)) == ""
+
+
+def test_two_gates_of_the_first_pass_of_a_turn_leave_the_same_file(at_home):
+    t = at_home / "t.jsonl"
+    typed(t, "u1")
+    files = []
+    for session, order in (("q1", ("refuse", "pass")), ("q2", ("pass", "refuse"))):
+        p = dict(in_turn("first", False, t), session_id=session)
+        for what in order:
+            if what == "refuse":
+                assert trace.chain_should_block("gate_a.py", p, "d") is True
+            else:
+                trace.chain_clear("gate_b.py", p)
+        with open(trace.answer_path(p), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        head = lines[0].split(" ")
+        files.append([head[0], head[1], head[3]] + lines[1:])  # the time left out
+    key = trace.pass_key(in_turn("first", False, t))
+    assert files[0] == files[1]
+    assert files[0][:2] == [trace.ANSWER_HEAD, key] and files[0][3:] == [key]
+    assert files[0][2] == trace.transcript.last_typed_row_id(str(t)) != ""

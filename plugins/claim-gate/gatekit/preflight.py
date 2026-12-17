@@ -15,11 +15,13 @@ ledger row and no state file (trace.is_preflight). The verdict printed is the ga
 and the hooks/hooks.json of each installed and enabled plugin. The command is split as a shell
 does and ${CLAUDE_PLUGIN_ROOT}, $CLAUDE_PROJECT_DIR, $HOME and ~ are expanded in each word, so a
 path holding a space stays whole. Only the script a python interpreter is handed (directly,
-after exec or env, through a variable the command assigned, or inside `bash -c`) counts; a word
-starting with `#` begins a comment. A command is a gate when that file exists and its source
-holds `chain_should_block`; a file that does not exist is a gate that did not read (file
-missing), unless the command tests for it itself (`[ -f`, `test -e` ...: skipped); the others
-are listed skipped. A plugin gate whose vendored gatekit/trace.py predates the draft read is
+after a prefix wrapper such as exec, env, timeout, nice, nohup, command, time, stdbuf or uv run,
+through a variable the command assigned, or inside `bash -c` / `bash -lc`) counts; a `#` that
+begins an unquoted word starts a comment. A command is a gate when that file exists and its
+source holds `chain_should_block`; a file that does not exist is a gate that did not read (file
+missing), unless the command tests for it itself (`[ -f`, `test -e` ...: skipped). A command
+whose form the scanner does not know but that passes an existing gate file as an argument did
+not read (command form not understood), never clean; the others are listed skipped. A plugin gate whose vendored gatekit/trace.py predates the draft read is
 not started (did not read), and a gate that ends without gatekit's `preflight-ack` line on
 stderr did not read either. A gate is started as [python, file] (never through a shell), the
 payload as JSON on stdin, the project as its working directory, CLAUDE_PLUGIN_ROOT and
@@ -69,7 +71,9 @@ ENV_DATA = "CLAUDE_PLUGIN_DATA"
 # Finding a gatekit that predates the draft read: its trace.py lacks the payload key's name.
 GATEKIT_MARK = "PREFLIGHT_KEY"
 OLDER_PLUGIN = "its gatekit is older than the draft read: update the plugin"
-NO_ACK = "it did not acknowledge the draft read: its gatekit is older"
+NO_ACK = "it did not acknowledge the draft read"
+NO_ACK_OLDER = NO_ACK + ": its gatekit is older"
+UNKNOWN_FORM = "command form not understood"
 GUARDED = "the hook's own guard: file absent"
 PYTHON = re.compile(r"^python(\d+(\.\d+)*)?$")
 SHELLS = ("sh", "bash", "zsh", "dash")
@@ -194,18 +198,68 @@ VAR_WORD = re.compile(r"^\$\{?([A-Za-z_]\w*)\}?$")
 REDIRECTS = (">", ">>", "<", "<<", ">&", "&>", "<&", ">|")
 
 
+def _strip_comment(command):
+    """The command without its comment: a `#` that begins an UNQUOTED word starts one (a `#`
+    inside a word, a path, or inside quotes does not)."""
+    quote, escaped = "", False
+    for i, ch in enumerate(command):
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and (i == 0 or command[i - 1].isspace() or command[i - 1] in ";&|()"):
+            return command[:i]
+    return command
+
+
 def _words(command):
     """The command split as a shell does, quotes removed (one quoted argument is one word, a
-    space inside it kept). `#` is no comment inside a word (a path may hold one), but a word
-    starting with `#` begins one: it and what follows are dropped. Raises ValueError."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    space inside it kept), its comment dropped first (_strip_comment). Raises ValueError."""
+    lexer = shlex.shlex(_strip_comment(command), posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""
-    words = list(lexer)
-    for i, word in enumerate(words):
-        if word.startswith("#"):
-            return words[:i]
-    return words
+    return list(lexer)
+
+
+def _skip_options(cmd, i, with_value=()):
+    """The index after the options at cmd[i:] (words starting with `-`; one of `with_value`
+    written alone takes the next word too)."""
+    while i < len(cmd) and cmd[i].startswith("-") and cmd[i] != "-":
+        i += 2 if cmd[i] in with_value else 1
+    return i
+
+
+def _past_wrappers(cmd, i):
+    """The index of the command a chain of prefix wrappers runs: exec, command, nohup, time,
+    env [options] [NAME=value], nice [-n N], timeout [options] DURATION, stdbuf [options],
+    uv run [options]."""
+    while i < len(cmd):
+        base = os.path.basename(cmd[i])
+        if base in ("exec", "command", "nohup", "time"):
+            i = _skip_options(cmd, i + 1)
+        elif base == "env":
+            i += 1
+            while i < len(cmd) and (cmd[i].startswith("-") or ASSIGN.match(cmd[i])):
+                i += 2 if cmd[i] in ("-u", "-C", "-S") else 1
+        elif base == "nice":
+            i = _skip_options(cmd, i + 1, ("-n",))
+        elif base == "timeout":
+            i = _skip_options(cmd, i + 1, ("-s", "-k"))
+            i += 1  # the duration
+        elif base == "stdbuf":
+            i = _skip_options(cmd, i + 1, ("-i", "-o", "-e"))
+        elif base == "uv" and i + 1 < len(cmd) and cmd[i + 1] == "run":
+            i = _skip_options(cmd, i + 2, ("--with", "--python", "-p", "--project",
+                                           "--directory", "--env-file", "--extra", "--group",
+                                           "--package", "--index", "--from"))
+        else:
+            break
+    return i
 
 
 def _simple_commands(words):
@@ -227,15 +281,18 @@ def _simple_commands(words):
 
 def _scan(command, plugin_root, project, claude_dir=None, depth=0):
     """(the .py paths the command hands to a python interpreter, the paths it tests with
-    `[ -f`, `[ -e`, `test -f` or `test -e`), both expanded. A word is a gate path only as the
-    script argument of `python`, `python3`, `python3.x` or a path ending in one (also after
-    `exec` or `env`), directly or through a variable the command assigned; `sh|bash -c '...'`
-    is read inside. A command the split cannot read falls back to a regex on its text."""
+    `[ -f`, `[ -e`, `test -f` or `test -e`, the .py words it passes as arguments otherwise),
+    all expanded. A word is a gate path only as the script argument of `python`, `python3`,
+    `python3.x` or a path ending in one (after any prefix wrapper, _past_wrappers), directly or
+    through a variable the command assigned; `sh|bash|zsh` with a flag holding `c` is read
+    inside. The third list is the backstop's: argument words ending in .py that hold no
+    whitespace (so no echo message). A command the split cannot read falls back to a regex on
+    its text."""
     try:
         words = _words(command)
     except ValueError:
-        return PY_PATH.findall(expand(command, plugin_root, project, claude_dir)), []
-    vars_, names, guarded = {}, [], []
+        return PY_PATH.findall(expand(command, plugin_root, project, claude_dir)), [], []
+    vars_, names, guarded, others = {}, [], [], []
 
     def value(word):
         m = VAR_WORD.match(word)
@@ -249,19 +306,14 @@ def _scan(command, plugin_root, project, claude_dir=None, depth=0):
             m = ASSIGN.match(cmd[i])
             vars_[m.group(1)] = expand(m.group(2), plugin_root, project, claude_dir)
             i += 1
-        while i < len(cmd):
-            base = os.path.basename(cmd[i])
-            if base == "exec":
-                i += 1
-            elif base == "env":
-                i += 1
-                while i < len(cmd) and (cmd[i].startswith("-") or ASSIGN.match(cmd[i])):
-                    i += 1
-            else:
-                break
+        i = _past_wrappers(cmd, i)
         if i >= len(cmd):
             continue
         base, args = os.path.basename(value(cmd[i])), cmd[i + 1:]
+        others += [value(a) for a in args
+                   if not any(c.isspace() for c in a) and value(a).endswith(".py")]
+        shell_flag = [k for k, a in enumerate(args)
+                      if a.startswith("-") and not a.startswith("--") and "c" in a[1:]]
         if PYTHON.match(base):
             j = 0
             while j < len(args) and args[j].startswith("-"):
@@ -271,22 +323,31 @@ def _scan(command, plugin_root, project, claude_dir=None, depth=0):
                 j += 2 if args[j] in ("-X", "-W", "-Q") else 1
             if j < len(args) and value(args[j]).endswith(".py"):
                 names.append(value(args[j]))
-        elif base in SHELLS and "-c" in args and depth < 3:
-            k = args.index("-c")
+        elif base in SHELLS and shell_flag and depth < 3:
+            k = shell_flag[0]
             if k + 1 < len(args):
                 inner = _scan(args[k + 1], plugin_root, project, claude_dir, depth + 1)
                 names += inner[0]
                 guarded += inner[1]
+                others += inner[2]
         elif base in ("[", "[[", "test"):
             for k, arg in enumerate(args[:-1]):
                 if arg in ("-f", "-e"):
                     guarded.append(value(args[k + 1]))
-    return names, guarded
+    return names, guarded, others
 
 
 def py_names(command, plugin_root, project, claude_dir=None):
     """The .py paths a command hands to a python interpreter, in order (_scan)."""
     return _scan(command, plugin_root, project, claude_dir)[0]
+
+
+def _holds_mark(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return GATE_MARK in fh.read()
+    except OSError:
+        return False
 
 
 def _abs(name, project):
@@ -296,9 +357,15 @@ def _abs(name, project):
 def gate_file(command, plugin_root, project, claude_dir=None):
     """("gate", file) for a gatekit Stop gate, ("missing", file) for a .py it runs that does
     not exist, ("skipped", why) for any other hook, a missing file the command itself tests
-    for (its own guard) included."""
-    names, guarded = _scan(command, plugin_root, project, claude_dir)
+    for (its own guard) included; ("unknown", file) when no interpreter call names a gate but an
+    argument of the command is an existing gate file (a form the scanner does not know: never
+    read as clean)."""
+    names, guarded, others = _scan(command, plugin_root, project, claude_dir)
     if not names:
+        for other in others:
+            path = _abs(other, project)
+            if os.path.isfile(path) and _holds_mark(path):
+                return "unknown", path
         return "skipped", "names no .py file"
     paths = [_abs(n, project) for n in names]
     existing = [p for p in paths if os.path.isfile(p)]
@@ -307,12 +374,8 @@ def gate_file(command, plugin_root, project, claude_dir=None):
             return "skipped", GUARDED
         return "missing", paths[0]
     for path in existing:
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                if GATE_MARK in fh.read():
-                    return "gate", path
-        except OSError:
-            continue
+        if _holds_mark(path):
+            return "gate", path
     return "skipped", "{} is not a gatekit Stop gate".format(existing[0])
 
 
@@ -461,7 +524,9 @@ def verdict(path, code, out, err):
     out = out.strip()
     lines = err.splitlines()
     if trace.PREFLIGHT_ACK not in lines:  # its gatekit ignored the key: whatever it printed
-        row["reason"] = NO_ACK
+        last = [x.strip() for x in lines if x.strip()]
+        row["reason"] = NO_ACK_OLDER if code == 0 else "{}: exit {}{}".format(
+            NO_ACK, code, ", " + _short(last[-1], 200) if last else "")
         return row
     lines = [x for x in lines if x != trace.PREFLIGHT_ACK]
     errors = []
@@ -543,6 +608,8 @@ def preflight(draft, project, session="", transcript="", home=None, claude_dir=N
         seen_files.add(key)
         if kind == "missing":
             order.append({"gate": what, "verdict": "did not read", "reason": MISSING})
+        elif kind == "unknown":
+            order.append({"gate": what, "verdict": "did not read", "reason": UNKNOWN_FORM})
         elif root and not _knows_preflight(root):
             order.append({"gate": what, "verdict": "did not read", "reason": OLDER_PLUGIN})
         else:

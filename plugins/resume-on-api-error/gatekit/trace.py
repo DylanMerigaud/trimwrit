@@ -96,8 +96,10 @@ REFUSED_CHAIN_S = 120
 REFUSED_TTL_S = 3600
 # Three refused passes per answer, whatever gates refused them: the fourth text is shown. A
 # pass is its final text (every gate of one pass hashes the same last_assistant_message). The
-# file <session>.answer.chain holds a head line `chain <first pass key or -> <epoch>` written by
-# every gate of a chain's first pass (refusing or passing), then the refused keys, one per line.
+# file <session>.answer.chain holds a head line `chain <first pass key or -> <epoch> <turn or ->`
+# written by every gate of a chain's first pass (refusing or passing; the turn is the last row
+# the person typed, so the same first text in a new turn is a new chain), then the refused keys,
+# one per line.
 ANSWER_CAP = 3
 ANSWER_SUFFIX = ".answer.chain"
 ANSWER_HEAD = "chain"
@@ -551,10 +553,11 @@ def _read_answer(path):
     except (OSError, ValueError):
         return None, []
     parts = lines[0].split(" ") if lines else []
-    if len(parts) != 3 or parts[0] != ANSWER_HEAD:
+    if len(parts) not in (3, 4) or parts[0] != ANSWER_HEAD:
         return None, []
     try:
-        head = ("" if parts[1] == "-" else parts[1], float(parts[2]))
+        turn = parts[3] if len(parts) == 4 and parts[3] != "-" else ""  # 3 fields: no turn
+        head = ("" if parts[1] == "-" else parts[1], float(parts[2]), turn)
     except ValueError:
         return None, []
     keys = []
@@ -574,14 +577,15 @@ def answer_passes(payload):
     return _read_answer(path)[1]
 
 
-def _write_answer(path, head_key, keys):
-    """Rewrite the answer file: a head line naming this chain's first pass, then `keys`. A
-    rewrite that fails removes the file, so no earlier chain's count survives; the error is
-    raised for the caller's row."""
+def _write_answer(path, head_key, keys, turn=""):
+    """Rewrite the answer file: a head line naming this chain's first pass and its turn, then
+    `keys`. A rewrite that fails removes the file, so no earlier chain's count survives; the
+    error is raised for the caller's row."""
     tmp = "{}.{}.tmp".format(path, os.getpid())
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write("{} {} {:.3f}\n".format(ANSWER_HEAD, head_key or "-", time.time()))
+            fh.write("{} {} {:.3f} {}\n".format(ANSWER_HEAD, head_key or "-", time.time(),
+                                                turn or "-"))
             fh.write("".join(k + "\n" for k in keys))
         os.replace(tmp, path)
     except OSError:
@@ -621,19 +625,33 @@ class _AnswerLock(object):
         return False
 
 
-def _first_pass(path, key, refused):
+def turn_id(payload):
+    """The turn of this pass: a short id of the last row the person typed in the transcript
+    (transcript.last_typed_row_id), "" when it cannot be read."""
+    try:
+        return transcript.last_typed_row_id((payload or {}).get("transcript_path") or "")
+    except Exception:  # noqa: BLE001  an unreadable turn falls back to the key-only rule
+        return ""
+
+
+def _first_pass(path, key, refused, turn=""):
     """A gate of a chain's first pass (`stop_hook_active` false), refusing or passing: the
     file then holds the head of this chain and, when this gate refuses, the pass's key. A file
-    whose head already names this pass, written within ANSWER_SAME_PASS_S, is this chain: a
-    later pass may have appended, nothing is rewritten. An empty key always starts anew."""
+    whose head already names this pass (same key, within ANSWER_SAME_PASS_S, same turn) is
+    this chain: a later pass may have appended, nothing is rewritten. The same first text in a
+    new turn is a new chain; a turn that cannot be read on either side (empty) leaves the key
+    and the time to decide. An empty key always starts anew."""
     with _AnswerLock(path):
         head, keys = _read_answer(path)
         # abs: the head's time is rounded, so it can sit a fraction of a second ahead
-        if key and head and head[0] == key and abs(time.time() - head[1]) <= ANSWER_SAME_PASS_S:
+        same = key and head and head[0] == key and \
+            abs(time.time() - head[1]) <= ANSWER_SAME_PASS_S and \
+            (not head[2] or not turn or head[2] == turn)
+        if same:
             if refused and key not in keys:
                 _append_answer(path, key)
             return
-        _write_answer(path, key, [key] if refused and key else [])
+        _write_answer(path, key, [key] if refused and key else [], turn)
 
 
 def _later_pass(hook, payload, path, key, detail):
@@ -670,7 +688,7 @@ def _answer_released(hook, payload, detail):
     try:
         path = answer_path(payload)
         if not (payload or {}).get("stop_hook_active"):
-            _first_pass(path, key, refused=True)
+            _first_pass(path, key, True, turn_id(payload))
             return False
         if not key:
             return False
@@ -719,7 +737,7 @@ def chain_clear(hook, payload):
         return
     if not (payload or {}).get("stop_hook_active"):
         try:
-            _first_pass(answer_path(payload), _safe_key(payload), refused=False)
+            _first_pass(answer_path(payload), _safe_key(payload), False, turn_id(payload))
         except (OSError, ValueError, TypeError, AttributeError) as e:
             trace(hook, "Stop", "answer_error", payload,
                   detail="{}: {}".format(type(e).__name__, e))

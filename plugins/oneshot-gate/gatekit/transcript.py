@@ -1,4 +1,5 @@
 """gatekit.transcript: the final text of a turn, for the Stop gates."""
+import hashlib
 import json
 
 
@@ -29,6 +30,51 @@ def last_assistant_text(transcript_path):
     except OSError:
         return ""
     return last
+
+
+TYPED_TAIL_BYTES = 4 * 1024 * 1024
+
+
+def _typed(row):
+    """A main-thread user row a person typed: not a tool result, not a harness row (isMeta:
+    stop hook feedback, a reminder)."""
+    if row.get("type") != "user" or row.get("isSidechain") or row.get("isMeta"):
+        return False
+    content = (row.get("message") or {}).get("content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return not any(isinstance(x, dict) and x.get("type") == "tool_result" for x in content)
+    return False
+
+
+def last_typed_row_id(transcript_path, tail_bytes=TYPED_TAIL_BYTES):
+    """A short id of the last row a person typed in the transcript's last `tail_bytes` (its
+    uuid, else its timestamp, else the line itself, hashed to 12 hex): every gate of one pass
+    reads the same, a new turn reads another. "" when there is no transcript, no such row in
+    the tail, or any error: the file is never read whole (transcripts reach 60 MB)."""
+    try:
+        with open(transcript_path, "rb") as fh:
+            fh.seek(0, 2)
+            size = fh.tell()
+            fh.seek(max(0, size - tail_bytes))
+            data = fh.read()
+    except (OSError, TypeError, ValueError):
+        return ""
+    lines = data.decode("utf-8", "replace").split("\n")
+    if size > tail_bytes:
+        lines = lines[1:]  # the first line of a cut tail is a fragment
+    for line in reversed(lines):
+        if '"user"' not in line:
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and _typed(row):
+            stable = row.get("uuid") or row.get("timestamp") or line.strip()
+            return hashlib.sha256(str(stable).encode("utf-8", "replace")).hexdigest()[:12]
+    return ""
 
 
 def final_text(payload, reader=None):

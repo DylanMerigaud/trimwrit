@@ -615,3 +615,35 @@ def test_the_interpreter_forms_are_read(fx):
                     'g=/x/a.py; exec python3 "$g"', "python3 /x/a.py # a comment b.py"):
         assert preflight.py_names(command, "", project) == ["/x/a.py"], command
     assert preflight.py_names("python3 -m pkg.mod x.py", "", project) == []
+
+
+@pytest.mark.parametrize("command", [
+    "timeout 30 python3 /x/a.py", "timeout -s KILL 30 python3 /x/a.py", "nice python3 /x/a.py",
+    "nice -n 5 python3 /x/a.py", "command python3 /x/a.py", "nohup python3 /x/a.py",
+    "time python3 /x/a.py", "stdbuf -oL python3 /x/a.py", "uv run python /x/a.py",
+    "uv run --with requests python3 /x/a.py", 'bash -lc "python3 /x/a.py"',
+    "echo '# x'; python3 /x/a.py", 'echo "a #b"; python3 /x/a.py'])
+def test_a_wrapped_interpreter_is_read(fx, command):
+    assert preflight.py_names(command, "", str(fx["project"])) == ["/x/a.py"]
+
+
+def test_a_command_form_not_understood_did_not_read(fx, capsys):
+    blocker = gate(fx["gates"] / "word_gate.py", word="blocked")
+    code = run(fx, "A clean answer.", entries=[entry('mytool --run "{}"'.format(blocker))])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 3
+    assert out == ["0 gates read the draft, 0 object.",
+                   "- {}: did not read (command form not understood)".format(blocker)]
+
+
+def test_a_gate_that_fails_before_acknowledging_says_how(fx, capsys):
+    early = fx["gates"] / "early_gate.py"
+    early.parent.mkdir(parents=True, exist_ok=True)
+    early.write_text("import sys  # chain_should_block\n"
+                     "sys.stderr.write('first line\\nImportError: no gatekit here\\n')\n"
+                     "sys.exit(1)\n", encoding="utf-8")
+    code = run(fx, "A clean answer.", entries=[entry('python3 "{}"'.format(early))])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 3
+    assert out[1] == ("- {}: did not read (it did not acknowledge the draft read: exit 1, "
+                      "ImportError: no gatekit here)".format(early))
