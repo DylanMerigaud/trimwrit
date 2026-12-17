@@ -6,6 +6,7 @@ machine's own hooks (several of them call a paid judge)."""
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -56,11 +57,14 @@ EXIT_2 = ('sys.stderr.write(trace.stop_reason(HOOK + " refuses by exit 2", paylo
           '    return 2')
 
 
-def gate(path, word=None, extra="", exit_2=False):
+def gate(path, word=None, extra="", exit_2=False, gates=None):
+    """A gatekit Stop gate importing gatekit from `gates` (the repository's source when None,
+    a plugin's own root for a plugin gate)."""
     path = str(path)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write(GATE.format(gates=os.path.join(REPO, "gates"), hook=os.path.basename(path),
+        fh.write(GATE.format(gates=gates or os.path.join(REPO, "gates"),
+                             hook=os.path.basename(path),
                              word=word, extra=extra, refuse=EXIT_2 if exit_2 else PRINT))
     return path
 
@@ -202,9 +206,11 @@ def test_a_non_gate_hook_is_skipped(fx, capsys):
 
 
 # ---- the decisions the brief leaves open -------------------------------------------------------
-def install_plugin(fx, name, enabled, script="gate.py", word="blocked", folder=None):
+def install_plugin(fx, name, enabled, script="gate.py", word="blocked", folder=None, extra=""):
+    """A plugin as Claude Code installs one: its own vendored gatekit, its gate importing it."""
     root = fx["tmp"] / "cache" / (folder or name)
-    gate(root / "scripts" / script, word=word)
+    shutil.copytree(SRC, str(root / "gatekit"), ignore=shutil.ignore_patterns("__pycache__"))
+    gate(root / "scripts" / script, word=word, extra=extra, gates=str(root))
     (root / "hooks").mkdir(parents=True)
     with open(str(root / "hooks" / "hooks.json"), "w", encoding="utf-8") as fh:
         json.dump({"hooks": {"Stop": [{"hooks": [
@@ -389,13 +395,18 @@ def test_a_missing_file_did_not_read_and_the_exit_is_3(fx, capsys):
 
 
 def test_the_third_shape_with_its_file_missing(fx, capsys):
+    """The hook guards its own file: absent, it runs harmlessly on a real pass, so it is no
+    gate that failed to read (final review, finding 4)."""
     gone = str(fx["gates"] / "abs_gate.py")
-    code = run(fx, "A clean answer.", entries=[entry(
-        'f={}; [ -f "$f" ] && exec python3 "$f"; '
-        'echo \'{{"systemMessage": "abs_gate.py is missing"}}\''.format(gone))])
+    blocker = gate(fx["gates"] / "word_gate.py", word="blocked")
+    command = ('f={}; [ -f "$f" ] && exec python3 "$f"; '
+               'echo \'{{"systemMessage": "abs_gate.py is missing"}}\''.format(gone))
+    code = run(fx, "A clean answer.", entries=[entry(command),
+                                               entry('python3 "{}"'.format(blocker))])
     out = capsys.readouterr().out.strip().splitlines()
-    assert code == 3
-    assert out[1] == "- {}: did not read (file missing)".format(gone)
+    assert code == 0
+    assert out == ["1 gates read the draft, 0 object.",
+                   "- {}: skipped (the hook's own guard: file absent)".format(command)]
 
 
 def test_home_is_expanded_like_a_tilde(fx, capsys):
@@ -526,3 +537,81 @@ def test_a_hash_in_a_path_and_a_shell_wrapper_are_read(tmp_path):
     wrapped = preflight.py_names("bash -c 'python3 \"$CLAUDE_PROJECT_DIR/x.py\"; true'", "",
                                  project)
     assert wrapped == [project + "/x.py"]
+
+
+# ---- final review: the plugin's data folder, an older gatekit, a hook's own guard ---------------
+def test_a_plugin_gate_reads_its_own_data_folder(fx, capsys, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PLUGIN_DATA", str(fx["tmp"] / "leaked"))
+    data_gate = (
+        '    if not os.path.isfile(os.path.join(trace.data_dir(), "marker")):\n'
+        '        return 0')
+    in_plugin, enabled = install_plugin(fx, "fx-plugin", True, extra=data_gate)
+    leak = gate(fx["gates"] / "leak_gate.py", word="blocked",
+                extra='    if "CLAUDE_PLUGIN_DATA" not in os.environ:\n        return 0')
+    write_settings(fx["claude"] / "settings.json", [entry('python3 "{}"'.format(leak))],
+                   enabled=enabled)
+    data = fx["claude"] / "plugins" / "data" / "fx-plugin-market"
+    data.mkdir(parents=True)
+    (data / "marker").write_text("x", encoding="utf-8")
+    draft = fx["tmp"] / "draft.txt"
+    draft.write_text("blocked", encoding="utf-8")
+    code = preflight.main(["--file", str(draft), "--project", str(fx["project"]),
+                           "--session", "s1", "--json"], claude_dir=str(fx["claude"]))
+    got = {g["gate"]: g["verdict"] for g in json.loads(capsys.readouterr().out)}
+    assert code == 1
+    assert got == {leak: "passes", in_plugin: "objects"}
+    assert preflight.plugin_data_dir("choice-gate@trimwrit", "/c") == \
+        "/c/plugins/data/choice-gate-trimwrit"
+
+
+def test_a_plugin_on_an_older_gatekit_is_not_started(fx, capsys):
+    ran = fx["tmp"] / "older-ran"
+    in_plugin, enabled = install_plugin(
+        fx, "old-plugin", True, extra='    open({!r}, "w").write("ran")'.format(str(ran)))
+    (fx["tmp"] / "cache" / "old-plugin" / "gatekit" / "trace.py").write_text(
+        "# a gatekit that predates the draft read\n", encoding="utf-8")
+    write_settings(fx["claude"] / "settings.json", [], enabled=enabled)
+    code = run(fx, "blocked")
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 3
+    assert out == ["0 gates read the draft, 0 object.",
+                   "- {}: did not read (its gatekit is older than the draft read: update the "
+                   "plugin)".format(in_plugin)]
+    assert not ran.exists()
+
+
+def test_a_gate_that_never_acknowledges_did_not_read(fx, capsys):
+    mute = fx["gates"] / "mute_gate.py"
+    mute.parent.mkdir(parents=True, exist_ok=True)
+    mute.write_text(
+        "import json, sys  # holds the mark chain_should_block, imports no gatekit\n"
+        "sys.stdin.read()\n"
+        "print(json.dumps({'decision': 'block', 'reason': 'mute refuses'}))\n",
+        encoding="utf-8")
+    code = run(fx, "blocked", entries=[entry('python3 "{}"'.format(mute))])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 3
+    assert out == ["0 gates read the draft, 0 object.",
+                   "- {}: did not read (it did not acknowledge the draft read: its gatekit is "
+                   "older)".format(mute)]
+
+
+@pytest.mark.parametrize("command", [
+    'echo \'{"systemMessage": "notify.py is missing"}\'',
+    "node hook.js # see run.py",
+    'bash -c "echo run x.py"',
+    "cat notes.py",
+])
+def test_a_word_outside_a_python_call_is_no_gate(fx, command):
+    (fx["project"] / "notify.py").write_text("chain_should_block\n", encoding="utf-8")
+    assert preflight.py_names(command, "", str(fx["project"])) == []
+    assert preflight.gate_file(command, "", str(fx["project"]))[0] == "skipped"
+
+
+def test_the_interpreter_forms_are_read(fx):
+    project = str(fx["project"])
+    for command in ("python3 /x/a.py", "/usr/bin/python3.12 -u /x/a.py", "exec python /x/a.py",
+                    "env FOO=1 python3 /x/a.py", "/usr/bin/env python3 /x/a.py",
+                    'g=/x/a.py; exec python3 "$g"', "python3 /x/a.py # a comment b.py"):
+        assert preflight.py_names(command, "", project) == ["/x/a.py"], command
+    assert preflight.py_names("python3 -m pkg.mod x.py", "", project) == []

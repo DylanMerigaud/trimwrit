@@ -664,3 +664,77 @@ def test_preflight_counts_nothing(at_home, capsys):
     assert after == before and {f: os.path.getsize(f) for f in after} == sizes
     assert trace.refused_len(draft) is None
     assert len(trace.answer_passes(draft)) == 3
+
+
+# ---- a new stop chain starts on its first pass, refused or let through -------------------------
+# The answer file was reset only by a gate that REFUSED a first pass: a first pass every gatekit
+# gate let through (another hook refused it) carried the earlier turn's keys into the new chain.
+def test_a_first_pass_let_through_starts_a_new_chain(at_home):
+    for i in range(2):
+        assert trace.chain_should_block("gate_a.py", turn("old %d" % i, i > 0), "d") is True
+    trace.chain_clear("gate_a.py", turn("old ok", True))
+    trace.chain_clear("gate_a.py", turn("new 1", False))  # refused by a hook outside gatekit
+    p = turn("new 2", True)
+    assert trace.chain_should_block("gate_a.py", p, "d") is True
+    assert trace.answer_passes(p) == [trace.pass_key(p)]
+    assert trace.LAST_REFUSAL not in trace.stop_reason("Fix it.", p, "new 2")
+
+
+def test_a_turn_the_cap_ended_does_not_release_the_next_turn(at_home):
+    for i in range(3):
+        assert trace.chain_should_block("gate_a.py", turn("old %d" % i, i > 0), "d") is True
+    assert trace.chain_should_block("gate_b.py", turn("old 3", True), "d") is False
+    trace.chain_clear("gate_a.py", turn("new 1", False))  # seen passing, refused elsewhere
+    assert trace.chain_should_block("gate_a.py", turn("new 2", True), "d") is True
+    assert not [r for r in answer_caps(at_home) if r["key"] == trace.pass_key(turn("new 2", 1))]
+
+
+def test_a_slow_first_pass_gate_keeps_the_later_keys(at_home):
+    first = turn("one", False)
+    assert trace.chain_should_block("gate_a.py", first, "d") is True
+    assert trace.chain_should_block("gate_b.py", turn("two", True), "d") is True
+    # two gates of the first pass finish only now, one refusing and one passing
+    assert trace.chain_should_block("gate_c.py", first, "d") is True
+    trace.chain_clear("gate_d.py", first)
+    assert len(trace.answer_passes(turn("two", True))) == 2
+    assert trace.chain_should_block("gate_b.py", turn("three", True), "d") is True
+    assert trace.chain_should_block("gate_b.py", turn("four", True), "d") is False
+    assert trace.released_by() == "answer"
+
+
+def test_an_answer_file_older_than_the_bound_is_not_counted(at_home):
+    for i in range(3):
+        assert trace.chain_should_block("gate_a.py", turn("t %d" % i, i > 0), "d") is True
+    path = trace.answer_path(turn("x", True))
+    old = time.time() - trace.ANSWER_TTL_S - 10
+    os.utime(path, (old, old))
+    assert trace.answer_passes(turn("x", True)) == []
+    assert trace.chain_should_block("gate_b.py", turn("t 3", True), "d") is True
+    assert trace.answer_passes(turn("t 3", True)) == [trace.pass_key(turn("t 3", True))]
+
+
+def test_two_gates_of_the_first_pass_leave_the_same_file_in_either_order(at_home):
+    files = []
+    for session, order in (("o1", ("refuse", "pass")), ("o2", ("pass", "refuse"))):
+        p = turn("first", False, session=session)
+        for what in order:
+            if what == "refuse":
+                assert trace.chain_should_block("gate_a.py", p, "d") is True
+            else:
+                trace.chain_clear("gate_b.py", p)
+        with open(trace.answer_path(p), encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        files.append([" ".join(line.split(" ")[:2]) for line in lines])  # the time left out
+    key = trace.pass_key(turn("first", False))
+    assert files[0] == files[1] == [trace.ANSWER_HEAD + " " + key, key]
+
+
+def test_a_file_of_keys_only_is_an_old_chain_never_a_crash(at_home):
+    p = turn("next", True)
+    with open(trace.answer_path(p), "w", encoding="utf-8") as fh:
+        fh.write("aaaaaaaaaaaaaaaa\nbbbbbbbbbbbbbbbb\ncccccccccccccccc\n")
+    assert trace.answer_passes(p) == []
+    assert trace.chain_should_block("gate_a.py", p, "d") is True
+    assert trace.answer_passes(p) == [trace.pass_key(p)]
+    assert not [r for r in rows(os.path.join(str(at_home), "hook-health.jsonl"))
+                if r["outcome"] in ("answer_cap", "answer_error")]

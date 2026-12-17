@@ -13,13 +13,18 @@ ledger row and no state file (trace.is_preflight). The verdict printed is the ga
 `--file -` reads the draft from stdin. The hooks read: the Stop `command` entries of
 ~/.claude/settings.json, <project>/.claude/settings.json, <project>/.claude/settings.local.json
 and the hooks/hooks.json of each installed and enabled plugin. The command is split as a shell
-does (a `name=` assignment stripped) and ${CLAUDE_PLUGIN_ROOT}, $CLAUDE_PROJECT_DIR, $HOME and ~
-are expanded in each word, so a path holding a space stays whole. A command is a gate when a
-`.py` file it names exists and its source holds `chain_should_block`; a `.py` it names that does
-not exist is a gate that did not read (file missing); the others are listed skipped. A gate is
-started as [python, file] (never through a shell), the payload as JSON on stdin, the project as
-its working directory, its output in temporary files (a child it leaves behind never holds the
-reader). Every gate runs at once, as Claude Code runs them, under one deadline (DEADLINE_S): a
+does and ${CLAUDE_PLUGIN_ROOT}, $CLAUDE_PROJECT_DIR, $HOME and ~ are expanded in each word, so a
+path holding a space stays whole. Only the script a python interpreter is handed (directly,
+after exec or env, through a variable the command assigned, or inside `bash -c`) counts; a word
+starting with `#` begins a comment. A command is a gate when that file exists and its source
+holds `chain_should_block`; a file that does not exist is a gate that did not read (file
+missing), unless the command tests for it itself (`[ -f`, `test -e` ...: skipped); the others
+are listed skipped. A plugin gate whose vendored gatekit/trace.py predates the draft read is
+not started (did not read), and a gate that ends without gatekit's `preflight-ack` line on
+stderr did not read either. A gate is started as [python, file] (never through a shell), the
+payload as JSON on stdin, the project as its working directory, CLAUDE_PLUGIN_ROOT and
+CLAUDE_PLUGIN_DATA set as Claude Code sets them for a plugin gate and removed for a settings
+gate, its output in temporary files (a child it leaves behind never holds the reader). Every gate runs at once, as Claude Code runs them, under one deadline (DEADLINE_S): a
 gate's own timeout is the smaller of its entry's (60 s default) and what remains of it, and a
 timeout kills its process group. SIGTERM or SIGINT kills every gate started, then exits 143 or
 130. `--home DIR` is passed to every gate (the test knob).
@@ -60,6 +65,15 @@ ENV_CODE_SESSION = "CLAUDE_CODE_SESSION_ID"  # what a command run by Claude Code
 ENV_SESSION = "CLAUDE_SESSION_ID"
 ENV_PROJECT = "CLAUDE_PROJECT_DIR"
 ENV_PLUGIN_ROOT = "CLAUDE_PLUGIN_ROOT"
+ENV_DATA = "CLAUDE_PLUGIN_DATA"
+# Finding a gatekit that predates the draft read: its trace.py lacks the payload key's name.
+GATEKIT_MARK = "PREFLIGHT_KEY"
+OLDER_PLUGIN = "its gatekit is older than the draft read: update the plugin"
+NO_ACK = "it did not acknowledge the draft read: its gatekit is older"
+GUARDED = "the hook's own guard: file absent"
+PYTHON = re.compile(r"^python(\d+(\.\d+)*)?$")
+SHELLS = ("sh", "bash", "zsh", "dash")
+SEPARATORS = (";", "&&", "||", "|", "&", "(", ")", ";;", "|&")
 PY_PATH = re.compile(r"""[^\s"'`;&|()<>=]*\.py(?![\w.])""")
 
 
@@ -106,9 +120,17 @@ def enabled_plugins(project, claude_dir=None):
     return merged
 
 
+def plugin_data_dir(key, claude_dir=None):
+    """The CLAUDE_PLUGIN_DATA Claude Code gives a plugin's hooks: <claude>/plugins/data/ and the
+    registry key with every character that is not a letter or a digit turned into `-`."""
+    return os.path.join(claude_home(claude_dir), "plugins", "data",
+                        re.sub(r"[^A-Za-z0-9]", "-", key))
+
+
 def plugin_roots(project, claude_dir=None):
-    """The install directory of every installed plugin the settings enable: of several entries,
-    the newest lastUpdated whose installPath exists (the rule of trace.installed_root)."""
+    """(registry key, install directory) of every installed plugin the settings enable: of
+    several entries, the newest lastUpdated whose installPath exists (the rule of
+    trace.installed_root)."""
     enabled = enabled_plugins(project, claude_dir)
     registry = _load(os.path.join(claude_home(claude_dir), "plugins",
                                   trace.REGISTRY_NAME)).get("plugins")
@@ -119,7 +141,8 @@ def plugin_roots(project, claude_dir=None):
         rows = [e for e in entries if isinstance(e, dict) and isinstance(e.get("installPath"), str)
                 and os.path.isdir(e["installPath"])]
         if rows:
-            roots.append(max(rows, key=lambda e: str(e.get("lastUpdated") or ""))["installPath"])
+            newest = max(rows, key=lambda e: str(e.get("lastUpdated") or ""))
+            roots.append((key, newest["installPath"]))
     return roots
 
 
@@ -136,19 +159,20 @@ def _stop_entries(hooks):
 
 
 def stop_commands(project, claude_dir=None):
-    """(command, timeout_s, plugin_root or None) of every Stop command entry, settings first."""
+    """(command, timeout_s, plugin_root or None, registry key or None) of every Stop command
+    entry, settings first."""
     out = []
     for path in settings_files(project, claude_dir):
-        out += [(e, None) for e in _stop_entries(_load(path).get("hooks"))]
-    for root in plugin_roots(project, claude_dir):
-        out += [(e, root) for e in _stop_entries(
+        out += [(e, None, None) for e in _stop_entries(_load(path).get("hooks"))]
+    for key, root in plugin_roots(project, claude_dir):
+        out += [(e, root, key) for e in _stop_entries(
             _load(os.path.join(root, "hooks", "hooks.json")).get("hooks"))]
     rows = []
-    for e, root in out:
+    for e, root, key in out:
         timeout = e.get("timeout")
         if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
             timeout = DEFAULT_TIMEOUT_S
-        rows.append((e["command"], timeout, root))
+        rows.append((e["command"], timeout, root, key))
     return rows
 
 
@@ -165,38 +189,122 @@ def expand(text, plugin_root, project, claude_dir=None):
     return re.sub(r"(^|[\s\"'=:])~(?=/)", lambda m: m.group(1) + user_home, text)
 
 
-def py_names(command, plugin_root, project, claude_dir=None):
-    """The .py paths a command names, in order. The command is split as a shell does, a
-    leading `name=` assignment stripped, then each word expanded, so a quoted path holding a
-    space stays whole; a command the split cannot read falls back to a regex on the text."""
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        lexer.commenters = ""  # a `#` inside a path is not a comment
-        words = list(lexer)
-    except ValueError:
-        return PY_PATH.findall(expand(command, plugin_root, project, claude_dir))
-    names = []
+ASSIGN = re.compile(r"^([A-Za-z_]\w*)=(.*)$", re.S)
+VAR_WORD = re.compile(r"^\$\{?([A-Za-z_]\w*)\}?$")
+REDIRECTS = (">", ">>", "<", "<<", ">&", "&>", "<&", ">|")
+
+
+def _words(command):
+    """The command split as a shell does, quotes removed (one quoted argument is one word, a
+    space inside it kept). `#` is no comment inside a word (a path may hold one), but a word
+    starting with `#` begins one: it and what follows are dropped. Raises ValueError."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    words = list(lexer)
+    for i, word in enumerate(words):
+        if word.startswith("#"):
+            return words[:i]
+    return words
+
+
+def _simple_commands(words):
+    """The words cut at ; && || | & ( ), redirections and their target left out."""
+    out, cur, skip = [], [], False
     for word in words:
-        word = re.sub(r"^[A-Za-z_]\w*=", "", word)
-        word = expand(word, plugin_root, project, claude_dir)
-        if word.endswith(".py"):
-            names.append(word)
-    if not names:  # a wrapper such as bash -c '...' holds the path inside one word
-        names = PY_PATH.findall(expand(command, plugin_root, project, claude_dir))
-    return names
+        if skip:
+            skip = False
+        elif word in SEPARATORS:
+            out.append(cur)
+            cur = []
+        elif word in REDIRECTS:
+            skip = True
+        else:
+            cur.append(word)
+    out.append(cur)
+    return [c for c in out if c]
+
+
+def _scan(command, plugin_root, project, claude_dir=None, depth=0):
+    """(the .py paths the command hands to a python interpreter, the paths it tests with
+    `[ -f`, `[ -e`, `test -f` or `test -e`), both expanded. A word is a gate path only as the
+    script argument of `python`, `python3`, `python3.x` or a path ending in one (also after
+    `exec` or `env`), directly or through a variable the command assigned; `sh|bash -c '...'`
+    is read inside. A command the split cannot read falls back to a regex on its text."""
+    try:
+        words = _words(command)
+    except ValueError:
+        return PY_PATH.findall(expand(command, plugin_root, project, claude_dir)), []
+    vars_, names, guarded = {}, [], []
+
+    def value(word):
+        m = VAR_WORD.match(word)
+        if m and m.group(1) in vars_:
+            return vars_[m.group(1)]
+        return expand(word, plugin_root, project, claude_dir)
+
+    for cmd in _simple_commands(words):
+        i = 0
+        while i < len(cmd) and ASSIGN.match(cmd[i]):
+            m = ASSIGN.match(cmd[i])
+            vars_[m.group(1)] = expand(m.group(2), plugin_root, project, claude_dir)
+            i += 1
+        while i < len(cmd):
+            base = os.path.basename(cmd[i])
+            if base == "exec":
+                i += 1
+            elif base == "env":
+                i += 1
+                while i < len(cmd) and (cmd[i].startswith("-") or ASSIGN.match(cmd[i])):
+                    i += 1
+            else:
+                break
+        if i >= len(cmd):
+            continue
+        base, args = os.path.basename(value(cmd[i])), cmd[i + 1:]
+        if PYTHON.match(base):
+            j = 0
+            while j < len(args) and args[j].startswith("-"):
+                if args[j] in ("-m", "-c"):
+                    j = len(args)
+                    break
+                j += 2 if args[j] in ("-X", "-W", "-Q") else 1
+            if j < len(args) and value(args[j]).endswith(".py"):
+                names.append(value(args[j]))
+        elif base in SHELLS and "-c" in args and depth < 3:
+            k = args.index("-c")
+            if k + 1 < len(args):
+                inner = _scan(args[k + 1], plugin_root, project, claude_dir, depth + 1)
+                names += inner[0]
+                guarded += inner[1]
+        elif base in ("[", "[[", "test"):
+            for k, arg in enumerate(args[:-1]):
+                if arg in ("-f", "-e"):
+                    guarded.append(value(args[k + 1]))
+    return names, guarded
+
+
+def py_names(command, plugin_root, project, claude_dir=None):
+    """The .py paths a command hands to a python interpreter, in order (_scan)."""
+    return _scan(command, plugin_root, project, claude_dir)[0]
+
+
+def _abs(name, project):
+    return os.path.abspath(name if os.path.isabs(name) else os.path.join(project, name))
 
 
 def gate_file(command, plugin_root, project, claude_dir=None):
-    """("gate", file) for a gatekit Stop gate, ("missing", file) for a .py it names that does
-    not exist, ("skipped", why) for any other hook."""
-    names = py_names(command, plugin_root, project, claude_dir)
+    """("gate", file) for a gatekit Stop gate, ("missing", file) for a .py it runs that does
+    not exist, ("skipped", why) for any other hook, a missing file the command itself tests
+    for (its own guard) included."""
+    names, guarded = _scan(command, plugin_root, project, claude_dir)
     if not names:
         return "skipped", "names no .py file"
-    paths = [os.path.abspath(n if os.path.isabs(n) else os.path.join(project, n))
-             for n in names]
+    paths = [_abs(n, project) for n in names]
     existing = [p for p in paths if os.path.isfile(p)]
     if not existing:
+        if paths[0] in {_abs(g, project) for g in guarded}:
+            return "skipped", GUARDED
         return "missing", paths[0]
     for path in existing:
         try:
@@ -265,17 +373,19 @@ def _on_signal(signum, _frame):
     raise _Interrupted(128 + signum)
 
 
-def _start(path, plugin_root, stdin_bytes, project, home):
+def _start(path, plugin_root, data_dir, stdin_bytes, project, home):
     """Start one gate, its stdin, stdout and stderr temporary files (unlinked at once, so
-    nothing is left behind and a child it leaves holding them never holds the reader).
-    Returns (proc, out, err) or raises OSError."""
+    nothing is left behind and a child it leaves holding them never holds the reader). A
+    plugin gate gets its plugin's root and data folder, as Claude Code gives them; a gate of a
+    settings file gets neither. Returns (proc, out, err) or raises OSError."""
     argv = [sys.executable, path] + (["--home", home] if home else [])
-    env = dict(os.environ)  # the gates get this process's environment, two variables set
+    env = dict(os.environ)  # the gates get this process's environment, these variables set
     env[ENV_PROJECT] = project
-    if plugin_root:
-        env[ENV_PLUGIN_ROOT] = plugin_root
-    else:
-        env.pop(ENV_PLUGIN_ROOT, None)
+    for name, value in ((ENV_PLUGIN_ROOT, plugin_root), (ENV_DATA, data_dir)):
+        if value:
+            env[name] = value
+        else:
+            env.pop(name, None)
     files = [tempfile.TemporaryFile() for _ in range(3)]
     try:
         files[0].write(stdin_bytes)
@@ -299,17 +409,17 @@ def _take(f):
 
 
 def run_all(gates, payload, project, home=None, deadline_s=DEADLINE_S):
-    """Every gate at once (`gates`: (file, plugin root, timeout)) under one deadline. Returns
-    the rows in the order given. Whatever ends the wait (the last gate, an interrupt), every
-    process group still running is killed."""
+    """Every gate at once (`gates`: (file, plugin root, timeout, plugin data folder)) under one
+    deadline. Returns the rows in the order given. Whatever ends the wait (the last gate, an
+    interrupt), every process group still running is killed."""
     stdin_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     t0 = time.monotonic()
     rows = [None] * len(gates)
     running = {}
     try:
-        for i, (path, root, timeout) in enumerate(gates):
+        for i, (path, root, timeout, data_dir) in enumerate(gates):
             try:
-                proc, out, err = _start(path, root, stdin_bytes, project, home)
+                proc, out, err = _start(path, root, data_dir, stdin_bytes, project, home)
             except OSError as e:
                 rows[i] = {"gate": path, "verdict": "did not read",
                            "reason": "not started: {}".format(e)}
@@ -350,6 +460,10 @@ def verdict(path, code, out, err):
     row = {"gate": path, "verdict": "did not read", "reason": ""}
     out = out.strip()
     lines = err.splitlines()
+    if trace.PREFLIGHT_ACK not in lines:  # its gatekit ignored the key: whatever it printed
+        row["reason"] = NO_ACK
+        return row
+    lines = [x for x in lines if x != trace.PREFLIGHT_ACK]
     errors = []
     for line in lines:
         if line.startswith(trace.PREFLIGHT_TRACE):
@@ -394,6 +508,17 @@ def verdict(path, code, out, err):
     return row
 
 
+def _knows_preflight(plugin_root):
+    """True when the plugin's vendored gatekit reads the preflight key: a gate on an older one
+    would do all its bookkeeping on the draft (it is never started)."""
+    try:
+        with open(os.path.join(plugin_root, "gatekit", "trace.py"), encoding="utf-8",
+                  errors="replace") as fh:
+            return GATEKIT_MARK in fh.read()
+    except OSError:
+        return False
+
+
 def preflight(draft, project, session="", transcript="", home=None, claude_dir=None,
               deadline_s=DEADLINE_S):
     """Every Stop gate on the draft. Returns the rows: the gates in hook order (a missing
@@ -405,7 +530,7 @@ def preflight(draft, project, session="", transcript="", home=None, claude_dir=N
                "cwd": project, "stop_hook_active": True, "last_assistant_message": draft,
                trace.PREFLIGHT_KEY: True}
     order, gates, skipped, seen_files, seen_commands = [], [], [], set(), set()
-    for command, timeout, root in stop_commands(project, claude_dir):
+    for command, timeout, root, plugin_key in stop_commands(project, claude_dir):
         kind, what = gate_file(command, root, project, claude_dir)
         if kind == "skipped":
             if command not in seen_commands:
@@ -418,9 +543,12 @@ def preflight(draft, project, session="", transcript="", home=None, claude_dir=N
         seen_files.add(key)
         if kind == "missing":
             order.append({"gate": what, "verdict": "did not read", "reason": MISSING})
+        elif root and not _knows_preflight(root):
+            order.append({"gate": what, "verdict": "did not read", "reason": OLDER_PLUGIN})
         else:
             order.append(len(gates))
-            gates.append((what, root, timeout))
+            gates.append((what, root, timeout,
+                          plugin_data_dir(plugin_key, claude_dir) if plugin_key else None))
     ran = run_all(gates, payload, project, home, deadline_s)
     return [ran[x] if isinstance(x, int) else x for x in order] + skipped
 

@@ -60,8 +60,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from datetime import datetime
+
+try:
+    import fcntl
+except ImportError:  # not a POSIX system: the answer file goes unlocked
+    fcntl = None
 
 if __package__:
     from . import config, transcript
@@ -89,10 +95,14 @@ REFUSED_SUFFIX = ".refused"
 REFUSED_CHAIN_S = 120
 REFUSED_TTL_S = 3600
 # Three refused passes per answer, whatever gates refused them: the fourth text is shown. A
-# pass is its final text (every gate of one pass hashes the same last_assistant_message), the
-# keys of one stop chain sit in <session>.answer.chain, one per line.
+# pass is its final text (every gate of one pass hashes the same last_assistant_message). The
+# file <session>.answer.chain holds a head line `chain <first pass key or -> <epoch>` written by
+# every gate of a chain's first pass (refusing or passing), then the refused keys, one per line.
 ANSWER_CAP = 3
 ANSWER_SUFFIX = ".answer.chain"
+ANSWER_HEAD = "chain"
+ANSWER_SAME_PASS_S = 120  # a first-pass gate finding its own key this recent rewrites nothing
+ANSWER_TTL_S = 3600  # a file not written for an hour is no chain any more
 LAST_REFUSAL = ("This is refusal 3 of 3 for this answer: your next message is shown to him "
                 "whatever the gates say. Hand any gesture an objection asks for that outlasts "
                 "this message to a background job or a hidden session now, then write the whole "
@@ -103,12 +113,16 @@ PREFLIGHT_HINT = ("Before you resend, read the draft with every end-of-turn gate
                   "`python3 {path} --file DRAFT`.")
 PREFLIGHT_KEY = "preflight"
 PREFLIGHT_TRACE = "preflight-trace: "
+# Printed once on stderr when a preflight payload is remembered: a gate whose gatekit predates
+# the draft read never prints it, and preflight.py then says it did not read.
+PREFLIGHT_ACK = "preflight-ack"
 PREFLIGHT_CRASH_EXIT = 3
 
 _HOME = None
 _PAYLOAD = {}
 _SETTINGS = None
 _RELEASED = None
+_ACKED = False
 
 
 class HookTimeout(Exception):
@@ -239,10 +253,15 @@ def preflight_path():
 
 
 def remember(payload):
-    """Keep the payload so a crash row can name the session and the cwd."""
-    global _PAYLOAD, _SETTINGS
+    """Keep the payload so a crash row can name the session and the cwd. A preflight payload
+    is acknowledged once on stderr (PREFLIGHT_ACK)."""
+    global _PAYLOAD, _SETTINGS, _ACKED
     _PAYLOAD = payload if isinstance(payload, dict) else {}
     _SETTINGS = None
+    if is_preflight(_PAYLOAD) and not _ACKED:
+        _ACKED = True
+        sys.stderr.write(PREFLIGHT_ACK + "\n")
+        sys.stderr.flush()
     return _PAYLOAD
 
 
@@ -518,32 +537,52 @@ def answer_path(payload):
     return session_file(session_key(payload), ANSWER_SUFFIX)
 
 
-def answer_passes(payload):
-    """The refused passes of this stop chain, oldest first: the file's lines with ADJACENT equal
-    keys merged (every gate of one pass finishes before the next pass starts, so a key equal to
-    the last line is the same pass; a key may appear twice with another one between). A file
-    that cannot be read counts as no earlier pass."""
+def _read_answer(path):
+    """(head, keys) of an answer file: head is (first pass key, epoch) or None when the file
+    is missing, unreadable, older than ANSWER_TTL_S, or has no head line (a file of keys only,
+    written before the head existed, is an old chain to discard); keys are the refused passes
+    with ADJACENT equal keys merged (every gate of one pass finishes before the next pass
+    starts; a key may appear twice with another one between)."""
     try:
-        with open(answer_path(payload), encoding="utf-8", errors="replace") as fh:
-            lines = fh.read().split("\n")
+        if time.time() - os.path.getmtime(path) > ANSWER_TTL_S:
+            return None, []
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = [x.strip() for x in fh.read().split("\n") if x.strip()]
     except (OSError, ValueError):
-        return []
+        return None, []
+    parts = lines[0].split(" ") if lines else []
+    if len(parts) != 3 or parts[0] != ANSWER_HEAD:
+        return None, []
+    try:
+        head = ("" if parts[1] == "-" else parts[1], float(parts[2]))
+    except ValueError:
+        return None, []
     keys = []
-    for line in lines:
-        line = line.strip()
-        if line and (not keys or keys[-1] != line):
+    for line in lines[1:]:
+        if not keys or keys[-1] != line:
             keys.append(line)
-    return keys
+    return head, keys
 
 
-def _reset_answer(path, key):
-    """A new stop chain: the answer file holds this pass's key alone, or nothing when the key is
-    empty. A rewrite that fails removes the file, so no earlier chain's count survives; the
-    error is raised for the caller's row."""
+def answer_passes(payload):
+    """The refused passes of this stop chain, oldest first (_read_answer). A file that cannot
+    be read counts as no earlier pass."""
+    try:
+        path = answer_path(payload)
+    except OSError:
+        return []
+    return _read_answer(path)[1]
+
+
+def _write_answer(path, head_key, keys):
+    """Rewrite the answer file: a head line naming this chain's first pass, then `keys`. A
+    rewrite that fails removes the file, so no earlier chain's count survives; the error is
+    raised for the caller's row."""
     tmp = "{}.{}.tmp".format(path, os.getpid())
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
-            fh.write(key + "\n" if key else "")
+            fh.write("{} {} {:.3f}\n".format(ANSWER_HEAD, head_key or "-", time.time()))
+            fh.write("".join(k + "\n" for k in keys))
         os.replace(tmp, path)
     except OSError:
         for leftover in (tmp, path):
@@ -554,35 +593,88 @@ def _reset_answer(path, key):
         raise
 
 
-def _answer_released(hook, payload, detail):
-    """The answer step of chain_should_block: True when this chain already holds ANSWER_CAP
-    refused passes before this one (an `answer_cap` row is written). Otherwise this pass's key
-    is recorded (alone when a new chain starts) and False. The third text resent byte for byte
-    is the same pass as the third: it is not recorded again and ends on the per-gate cap. Any
-    error writes an `answer_error` row and is False (the per-gate verdict stands)."""
+def _append_answer(path, key):
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
     try:
-        key = pass_key(payload)
-    except (OSError, ValueError, TypeError, AttributeError):
-        key = ""
-    try:
-        path = answer_path(payload)
-        if not (payload or {}).get("stop_hook_active"):
-            _reset_answer(path, key)
-            return False
-        if not key:
-            return False
-        passes = answer_passes(payload)
+        os.write(fd, (key + "\n").encode("ascii"))
+    finally:
+        os.close(fd)
+
+
+class _AnswerLock(object):
+    """An exclusive lock on <answer file>.lock around a read and its write, so two gates of
+    one pass never interleave theirs. No fcntl (another system): no lock."""
+
+    def __init__(self, path):
+        self.path = path + ".lock"
+        self.fd = None
+
+    def __enter__(self):
+        if fcntl is not None:
+            self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o666)
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_exc):
+        if self.fd is not None:
+            os.close(self.fd)  # closing releases the lock
+        return False
+
+
+def _first_pass(path, key, refused):
+    """A gate of a chain's first pass (`stop_hook_active` false), refusing or passing: the
+    file then holds the head of this chain and, when this gate refuses, the pass's key. A file
+    whose head already names this pass, written within ANSWER_SAME_PASS_S, is this chain: a
+    later pass may have appended, nothing is rewritten. An empty key always starts anew."""
+    with _AnswerLock(path):
+        head, keys = _read_answer(path)
+        # abs: the head's time is rounded, so it can sit a fraction of a second ahead
+        if key and head and head[0] == key and abs(time.time() - head[1]) <= ANSWER_SAME_PASS_S:
+            if refused and key not in keys:
+                _append_answer(path, key)
+            return
+        _write_answer(path, key, [key] if refused and key else [])
+
+
+def _later_pass(hook, payload, path, key, detail):
+    """A refused later pass: True when ANSWER_CAP passes are already counted before it (an
+    `answer_cap` row), else its key appended (a file with no chain head starts one)."""
+    with _AnswerLock(path):
+        head, passes = _read_answer(path)
         earlier = passes[:-1] if passes and passes[-1] == key else passes
         if len(earlier) >= ANSWER_CAP:
             trace(hook, "Stop", "answer_cap", payload, passes=len(earlier), key=key,
                   detail=detail)
             return True
-        if not passes or passes[-1] != key:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o666)
-            try:
-                os.write(fd, (key + "\n").encode("ascii"))
-            finally:
-                os.close(fd)
+        if head is None:
+            _write_answer(path, "", [key])
+        elif not passes or passes[-1] != key:
+            _append_answer(path, key)
+    return False
+
+
+def _safe_key(payload):
+    try:
+        return pass_key(payload)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ""
+
+
+def _answer_released(hook, payload, detail):
+    """The answer step of chain_should_block: True when this chain already holds ANSWER_CAP
+    refused passes before this one (an `answer_cap` row is written). Otherwise this pass's key
+    is recorded (_first_pass on a chain's first pass) and False. The third text resent byte for
+    byte is the same pass as the third: it is not recorded again and ends on the per-gate cap.
+    Any error writes an `answer_error` row and is False (the per-gate verdict stands)."""
+    key = _safe_key(payload)
+    try:
+        path = answer_path(payload)
+        if not (payload or {}).get("stop_hook_active"):
+            _first_pass(path, key, refused=True)
+            return False
+        if not key:
+            return False
+        return _later_pass(hook, payload, path, key, detail)
     except (OSError, ValueError, TypeError, AttributeError) as e:
         trace(hook, "Stop", "answer_error", payload,
               detail="{}: {}".format(type(e).__name__, e))
@@ -620,8 +712,17 @@ def chain_should_block(hook, payload, detail):
 
 
 def chain_clear(hook, payload):
+    """For a Stop gate that lets this pass through: its own count restarts, and a chain's
+    first pass (`stop_hook_active` false) marks the new chain in the answer file, so another
+    turn's count never reaches it (_first_pass). Nothing in preflight."""
     if _quiet(payload):
         return
+    if not (payload or {}).get("stop_hook_active"):
+        try:
+            _first_pass(answer_path(payload), _safe_key(payload), refused=False)
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            trace(hook, "Stop", "answer_error", payload,
+                  detail="{}: {}".format(type(e).__name__, e))
     try:
         os.remove(chain_path(hook, payload))
     except OSError:
