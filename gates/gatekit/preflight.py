@@ -12,28 +12,35 @@ ledger row and no state file (trace.is_preflight). The verdict printed is the ga
 
 `--file -` reads the draft from stdin. The hooks read: the Stop `command` entries of
 ~/.claude/settings.json, <project>/.claude/settings.json, <project>/.claude/settings.local.json
-and the hooks/hooks.json of each installed and enabled plugin. A command is a gate when a `.py`
-path it names (after ${CLAUDE_PLUGIN_ROOT}, $CLAUDE_PROJECT_DIR and ~ are expanded) exists and
-its source holds `chain_should_block`; the others are listed skipped. A gate is started as
-[python, file] (never through a shell), the payload as JSON on stdin, the project as its working
-directory, its entry's timeout (60 s default), 8 at a time; a timeout kills its process group.
-`--home DIR` is passed to every gate (the test knob).
+and the hooks/hooks.json of each installed and enabled plugin. The command is split as a shell
+does (a `name=` assignment stripped) and ${CLAUDE_PLUGIN_ROOT}, $CLAUDE_PROJECT_DIR, $HOME and ~
+are expanded in each word, so a path holding a space stays whole. A command is a gate when a
+`.py` file it names exists and its source holds `chain_should_block`; a `.py` it names that does
+not exist is a gate that did not read (file missing); the others are listed skipped. A gate is
+started as [python, file] (never through a shell), the payload as JSON on stdin, the project as
+its working directory, its output in temporary files (a child it leaves behind never holds the
+reader). Every gate runs at once, as Claude Code runs them, under one deadline (DEADLINE_S): a
+gate's own timeout is the smaller of its entry's (60 s default) and what remains of it, and a
+timeout kills its process group. SIGTERM or SIGINT kills every gate started, then exits 143 or
+130. `--home DIR` is passed to every gate (the test knob).
 
 Output: `N gates read the draft, K object.`, one `- <gate file>: <reason>` per objection (the
 reason cut before FOCUS_RESEND), one `- <gate file>: did not read (<why>)` per crash, timeout,
-`*_error` health row or output that is not JSON, one `- <command>: skipped (<why>)` per hook
-that is no gate. Exit 1 when a gate objects, else 3 when a gate did not read, else 0; 64 on a
-usage error. `--json` prints the list instead.
+deadline, missing file, `*_error` health row, UNGUARDED message or output that is not JSON, one
+`- <command>: skipped (<why>)` per hook that is no gate. Exit 1 when a gate objects, else 3 when
+a gate did not read, else 0; 64 on a usage error. `--json` prints the list instead.
 """
 import argparse
 import glob
 import json
 import os
 import re
+import shlex
 import signal
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import tempfile
+import time
 
 if __package__:
     from . import trace
@@ -43,8 +50,11 @@ else:  # run as a script: python3 gatekit/preflight.py ...
 
 GATE_MARK = "chain_should_block"
 DEFAULT_TIMEOUT_S = 60
-WORKERS = 8
+# A command run by Claude Code is cut at 120 s by default: every gate is read before that.
+DEADLINE_S = 100
+POLL_S = 0.05
 USAGE_EXIT = 64
+MISSING = "file missing"
 SETTINGS_NAMES = ("settings.json", "settings.local.json")
 ENV_CODE_SESSION = "CLAUDE_CODE_SESSION_ID"  # what a command run by Claude Code gets
 ENV_SESSION = "CLAUDE_SESSION_ID"
@@ -142,37 +152,57 @@ def stop_commands(project, claude_dir=None):
     return rows
 
 
-def expand(command, plugin_root, project, claude_dir=None):
+def expand(text, plugin_root, project, claude_dir=None):
+    """${CLAUDE_PLUGIN_ROOT}, $CLAUDE_PROJECT_DIR, $HOME (braced or not) and a leading or
+    word-start ~/ replaced; the user's home is the parent of the claude directory."""
     user_home = os.path.dirname(os.path.abspath(claude_home(claude_dir)))
-    text = command
+    values = {"CLAUDE_PROJECT_DIR": project, "HOME": user_home}
     if plugin_root:
-        text = text.replace("${CLAUDE_PLUGIN_ROOT}", plugin_root)
-        text = re.sub(r"\$CLAUDE_PLUGIN_ROOT(?!\w)", lambda _m: plugin_root, text)
-    text = text.replace("${CLAUDE_PROJECT_DIR}", project)
-    text = re.sub(r"\$CLAUDE_PROJECT_DIR(?!\w)", lambda _m: project, text)
+        values["CLAUDE_PLUGIN_ROOT"] = plugin_root
+    for name, value in values.items():
+        text = text.replace("${" + name + "}", value)
+        text = re.sub(r"\$" + name + r"(?!\w)", lambda _m, v=value: v, text)
     return re.sub(r"(^|[\s\"'=:])~(?=/)", lambda m: m.group(1) + user_home, text)
 
 
+def py_names(command, plugin_root, project, claude_dir=None):
+    """The .py paths a command names, in order. The command is split as a shell does, a
+    leading `name=` assignment stripped, then each word expanded, so a quoted path holding a
+    space stays whole; a command the split cannot read falls back to a regex on the text."""
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return PY_PATH.findall(expand(command, plugin_root, project, claude_dir))
+    names = []
+    for word in words:
+        word = re.sub(r"^[A-Za-z_]\w*=", "", word)
+        word = expand(word, plugin_root, project, claude_dir)
+        if word.endswith(".py"):
+            names.append(word)
+    return names
+
+
 def gate_file(command, plugin_root, project, claude_dir=None):
-    """(the gate's .py file, None) or (None, why it is skipped)."""
-    names = PY_PATH.findall(expand(command, plugin_root, project, claude_dir))
+    """("gate", file) for a gatekit Stop gate, ("missing", file) for a .py it names that does
+    not exist, ("skipped", why) for any other hook."""
+    names = py_names(command, plugin_root, project, claude_dir)
     if not names:
-        return None, "names no .py file"
-    existing = []
-    for name in names:
-        path = name if os.path.isabs(name) else os.path.join(project, name)
-        if os.path.isfile(path):
-            existing.append(os.path.abspath(path))
+        return "skipped", "names no .py file"
+    paths = [os.path.abspath(n if os.path.isabs(n) else os.path.join(project, n))
+             for n in names]
+    existing = [p for p in paths if os.path.isfile(p)]
     if not existing:
-        return None, "{} not found".format(names[0])
+        return "missing", paths[0]
     for path in existing:
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 if GATE_MARK in fh.read():
-                    return path, None
+                    return "gate", path
         except OSError:
             continue
-    return None, "{} is not a gatekit Stop gate".format(existing[0])
+    return "skipped", "{} is not a gatekit Stop gate".format(existing[0])
 
 
 def newest_jsonl(folder):
@@ -220,8 +250,22 @@ def _cut(reason):
     return reason.split(trace.FOCUS_RESEND)[0].strip()
 
 
-def run_gate(path, plugin_root, timeout, payload, project, home=None):
-    """One gate on the draft: {"gate", "verdict": objects|passes|did not read, "reason"}."""
+class _Interrupted(Exception):
+    """SIGTERM or SIGINT reached the reader: exit 128 + the signal."""
+
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+def _on_signal(signum, _frame):
+    raise _Interrupted(128 + signum)
+
+
+def _start(path, plugin_root, stdin_bytes, project, home):
+    """Start one gate, its stdin, stdout and stderr temporary files (unlinked at once, so
+    nothing is left behind and a child it leaves holding them never holds the reader).
+    Returns (proc, out, err) or raises OSError."""
     argv = [sys.executable, path] + (["--home", home] if home else [])
     env = dict(os.environ)  # the gates get this process's environment, two variables set
     env[ENV_PROJECT] = project
@@ -229,25 +273,80 @@ def run_gate(path, plugin_root, timeout, payload, project, home=None):
         env[ENV_PLUGIN_ROOT] = plugin_root
     else:
         env.pop(ENV_PLUGIN_ROOT, None)
+    files = [tempfile.TemporaryFile() for _ in range(3)]
+    try:
+        files[0].write(stdin_bytes)
+        files[0].seek(0)
+        proc = subprocess.Popen(argv, stdin=files[0], stdout=files[1], stderr=files[2],
+                                cwd=project, env=env, start_new_session=True)
+    except OSError:
+        for f in files:
+            f.close()
+        raise
+    files[0].close()
+    return proc, files[1], files[2]
+
+
+def _take(f):
+    try:
+        f.seek(0)
+        return f.read().decode("utf-8", "replace")
+    finally:
+        f.close()
+
+
+def run_all(gates, payload, project, home=None, deadline_s=DEADLINE_S):
+    """Every gate at once (`gates`: (file, plugin root, timeout)) under one deadline. Returns
+    the rows in the order given. Whatever ends the wait (the last gate, an interrupt), every
+    process group still running is killed."""
+    stdin_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    t0 = time.monotonic()
+    rows = [None] * len(gates)
+    running = {}
+    try:
+        for i, (path, root, timeout) in enumerate(gates):
+            try:
+                proc, out, err = _start(path, root, stdin_bytes, project, home)
+            except OSError as e:
+                rows[i] = {"gate": path, "verdict": "did not read",
+                           "reason": "not started: {}".format(e)}
+                continue
+            own = time.monotonic() + timeout
+            end = min(own, t0 + deadline_s)
+            why = "timeout after {:g}s".format(timeout) if own <= t0 + deadline_s \
+                else "deadline"
+            running[i] = (proc, out, err, end, why)
+        while running:
+            now = time.monotonic()
+            for i in list(running):
+                proc, out, err, end, why = running[i]
+                if proc.poll() is not None:
+                    _kill_group(proc)  # whatever it left in its group
+                    rows[i] = verdict(gates[i][0], proc.returncode, _take(out), _take(err))
+                    del running[i]
+                elif now >= end:
+                    _kill_group(proc)
+                    proc.wait()
+                    out.close()
+                    err.close()
+                    rows[i] = {"gate": gates[i][0], "verdict": "did not read", "reason": why}
+                    del running[i]
+            if running:
+                time.sleep(POLL_S)
+    finally:
+        for proc, out, err, _end, _why in running.values():
+            _kill_group(proc)
+            out.close()
+            err.close()
+    return rows
+
+
+def verdict(path, code, out, err):
+    """The row of a gate that ended: {"gate", "verdict": objects|passes|did not read,
+    "reason"}."""
     row = {"gate": path, "verdict": "did not read", "reason": ""}
-    try:
-        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, cwd=project, env=env,
-                                start_new_session=True)
-    except OSError as e:
-        row["reason"] = "not started: {}".format(e)
-        return row
-    try:
-        out, err = proc.communicate(json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                                    timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _kill_group(proc)
-        proc.communicate()
-        row["reason"] = "timeout after {:g}s".format(timeout)
-        return row
-    _kill_group(proc)  # whatever it left behind
-    out = out.decode("utf-8", "replace").strip()
-    lines = err.decode("utf-8", "replace").splitlines()
+    out = out.strip()
+    lines = err.splitlines()
     errors = []
     for line in lines:
         if line.startswith(trace.PREFLIGHT_TRACE):
@@ -259,7 +358,6 @@ def run_gate(path, plugin_root, timeout, payload, project, home=None):
             if outcome.endswith("_error"):
                 errors.append("{}: {}".format(outcome, _short(str(traced.get("detail") or ""))))
     stderr = "\n".join(x for x in lines if not x.startswith(trace.PREFLIGHT_TRACE)).strip()
-    code = proc.returncode
     if code == 2:
         row.update(verdict="objects", reason=_cut(stderr))
         return row
@@ -282,6 +380,10 @@ def run_gate(path, plugin_root, timeout, payload, project, home=None):
     if isinstance(body, dict) and body.get("decision") == "block":
         row.update(verdict="objects", reason=_cut(str(body.get("reason") or "")))
         return row
+    said = str(body.get("systemMessage") or "") if isinstance(body, dict) else ""
+    if "UNGUARDED" in said:  # a crash before its payload was read: it never read the draft
+        row["reason"] = _short(said)
+        return row
     if errors:
         row["reason"] = "; ".join(errors)
         return row
@@ -289,28 +391,35 @@ def run_gate(path, plugin_root, timeout, payload, project, home=None):
     return row
 
 
-def preflight(draft, project, session="", transcript="", home=None, claude_dir=None):
-    """Every Stop gate on the draft. Returns the rows: the gates in hook order, then the
-    skipped hooks ({"gate": command, "verdict": "skipped", "reason": why})."""
+def preflight(draft, project, session="", transcript="", home=None, claude_dir=None,
+              deadline_s=DEADLINE_S):
+    """Every Stop gate on the draft. Returns the rows: the gates in hook order (a missing
+    file as a gate that did not read), then the skipped hooks, each command once ({"gate":
+    command, "verdict": "skipped", "reason": why})."""
     project = os.path.abspath(project)
     session, transcript = resolve(project, session, transcript, claude_dir)
     payload = {"hook_event_name": "Stop", "session_id": session, "transcript_path": transcript,
                "cwd": project, "stop_hook_active": True, "last_assistant_message": draft,
                trace.PREFLIGHT_KEY: True}
-    gates, skipped, seen = [], [], set()
+    order, gates, skipped, seen_files, seen_commands = [], [], [], set(), set()
     for command, timeout, root in stop_commands(project, claude_dir):
-        path, why = gate_file(command, root, project, claude_dir)
-        if path is None:
-            skipped.append({"gate": command, "verdict": "skipped", "reason": why})
+        kind, what = gate_file(command, root, project, claude_dir)
+        if kind == "skipped":
+            if command not in seen_commands:
+                seen_commands.add(command)
+                skipped.append({"gate": command, "verdict": "skipped", "reason": what})
             continue
-        if os.path.realpath(path) in seen:
+        key = os.path.realpath(what)
+        if key in seen_files:
             continue
-        seen.add(os.path.realpath(path))
-        gates.append((path, root, timeout))
-    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-        rows = list(pool.map(lambda g: run_gate(g[0], g[1], g[2], payload, project, home),
-                             gates))
-    return rows + skipped
+        seen_files.add(key)
+        if kind == "missing":
+            order.append({"gate": what, "verdict": "did not read", "reason": MISSING})
+        else:
+            order.append(len(gates))
+            gates.append((what, root, timeout))
+    ran = run_all(gates, payload, project, home, deadline_s)
+    return [ran[x] if isinstance(x, int) else x for x in order] + skipped
 
 
 def report(rows):
@@ -334,9 +443,9 @@ def exit_code(rows):
     return 0
 
 
-def main(argv=None, claude_dir=None):
-    """The command. `claude_dir` replaces ~/.claude (settings, plugins, projects): the tests'
-    parameter, no flag sets it."""
+def main(argv=None, claude_dir=None, deadline_s=DEADLINE_S):
+    """The command. `claude_dir` replaces ~/.claude (settings, plugins, projects) and
+    `deadline_s` the overall deadline: the tests' parameters, no flag sets them."""
     parser = _Parser(prog="preflight.py", add_help=True)
     parser.add_argument("--file", required=True)
     parser.add_argument("--transcript", default="")
@@ -363,7 +472,20 @@ def main(argv=None, claude_dir=None):
         return USAGE_EXIT
     project = args.project or os.environ.get(ENV_PROJECT) or os.getcwd()
     home = os.path.abspath(args.home) if args.home else None
-    rows = preflight(draft, project, args.session, args.transcript, home, claude_dir)
+    previous = {}
+    try:
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            try:
+                previous[signum] = signal.signal(signum, _on_signal)
+            except ValueError:  # not the main thread: no handler, the caller's own stays
+                pass
+        rows = preflight(draft, project, args.session, args.transcript, home, claude_dir,
+                         deadline_s)
+    except _Interrupted as e:
+        return e.code
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
     print(json.dumps(rows, ensure_ascii=False, indent=1) if args.json else report(rows))
     return exit_code(rows)
 

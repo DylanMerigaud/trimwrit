@@ -188,21 +188,22 @@ def test_a_non_gate_hook_is_skipped(fx, capsys):
     plain = fx["gates"] / "plain.py"
     plain.write_text("import pathlib\npathlib.Path({!r}).write_text('ran')\n".format(
         str(fx["tmp"] / "plain-ran")), encoding="utf-8")
+    echo = entry("echo done > {}".format(fx["tmp"] / "echo-ran"))
     entries = [entry('python3 "{}"'.format(blocker)), entry('python3 "{}"'.format(plain)),
-               entry("echo done > {}".format(fx["tmp"] / "echo-ran")),
-               entry("python3 /nowhere/gone.py")]
+               echo, dict(echo)]  # the same command twice: one line
     code = run(fx, "A clean answer.", entries=entries)
     out = capsys.readouterr().out.strip().splitlines()
     assert code == 0
     assert out[0] == "1 gates read the draft, 0 object."
     skipped = [line for line in out if "skipped" in line]
-    assert len(skipped) == 3 and any(str(plain) in line for line in skipped)
+    assert len(skipped) == 2 and any(str(plain) in line for line in skipped)
+    assert len(out) == 3
     assert not (fx["tmp"] / "plain-ran").exists() and not (fx["tmp"] / "echo-ran").exists()
 
 
 # ---- the decisions the brief leaves open -------------------------------------------------------
-def install_plugin(fx, name, enabled, script="gate.py", word="blocked"):
-    root = fx["tmp"] / "cache" / name
+def install_plugin(fx, name, enabled, script="gate.py", word="blocked", folder=None):
+    root = fx["tmp"] / "cache" / (folder or name)
     gate(root / "scripts" / script, word=word)
     (root / "hooks").mkdir(parents=True)
     with open(str(root / "hooks" / "hooks.json"), "w", encoding="utf-8") as fh:
@@ -356,3 +357,164 @@ def test_the_draft_can_come_on_stdin_and_an_empty_one_is_a_usage_error(fx, capsy
                          capture_output=True, text=True, env=clean_env(), timeout=60)
     assert out.returncode == 64
     assert len(out.stderr.strip().splitlines()) == 1 and out.stdout == ""
+
+
+# ---- fix round 1: spaces, missing files, detached children, the deadline, a killed reader -----
+def test_a_gate_in_a_folder_with_a_space_is_run(fx, capsys):
+    project = fx["tmp"] / "My Proj"
+    in_project = gate(project / ".claude" / "g.py", word="blocked")
+    in_plugin, enabled = install_plugin(fx, "fx-plugin", True, folder="fx plugin")
+    write_settings(fx["claude"] / "settings.json", [], enabled=enabled)
+    write_settings(project / ".claude" / "settings.json", [
+        entry('python3 "$CLAUDE_PROJECT_DIR/.claude/g.py"')])
+    draft = fx["tmp"] / "draft.txt"
+    draft.write_text("blocked here", encoding="utf-8")
+    code = preflight.main(["--file", str(draft), "--project", str(project), "--session", "s1",
+                           "--home", str(fx["home"]), "--json"], claude_dir=str(fx["claude"]))
+    got = json.loads(capsys.readouterr().out)
+    assert code == 1
+    assert sorted((g["gate"], g["verdict"]) for g in got) == sorted(
+        [(in_project, "objects"), (in_plugin, "objects")])
+
+
+def test_a_missing_file_did_not_read_and_the_exit_is_3(fx, capsys):
+    blocker = gate(fx["gates"] / "word_gate.py", word="blocked")
+    gone = str(fx["gates"] / "gone_gate.py")
+    code = run(fx, "A clean answer.", entries=[
+        entry('python3 "{}"'.format(blocker)), entry("python3 {}".format(gone))])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 3
+    assert out == ["1 gates read the draft, 0 object.",
+                   "- {}: did not read (file missing)".format(gone)]
+
+
+def test_the_third_shape_with_its_file_missing(fx, capsys):
+    gone = str(fx["gates"] / "abs_gate.py")
+    code = run(fx, "A clean answer.", entries=[entry(
+        'f={}; [ -f "$f" ] && exec python3 "$f"; '
+        'echo \'{{"systemMessage": "abs_gate.py is missing"}}\''.format(gone))])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 3
+    assert out[1] == "- {}: did not read (file missing)".format(gone)
+
+
+def test_home_is_expanded_like_a_tilde(fx, capsys):
+    user_home = os.path.dirname(str(fx["claude"]))
+    gate(os.path.join(user_home, "hooks", "home_gate.py"), word="blocked")
+    for command in ('python3 "$HOME/hooks/home_gate.py"', "python3 ${HOME}/hooks/home_gate.py",
+                    "python3 ~/hooks/home_gate.py"):
+        assert run(fx, "blocked", entries=[entry(command)]) == 1, command
+        assert capsys.readouterr().out.startswith("1 gates read the draft, 1 object.")
+
+
+DETACH = ('    import subprocess\n'
+          '    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"],\n'
+          '                             start_new_session=True)\n'
+          '    open({pid!r}, "w").write(str(child.pid))\n')
+
+
+def _reap(pid_file):
+    try:
+        os.kill(int(pid_file.read_text()), 9)
+    except (OSError, ValueError):
+        pass
+
+
+def test_a_detached_child_holding_the_output_does_not_hold_the_reader(fx, capsys):
+    pid_file = fx["tmp"] / "detached.pid"
+    left = gate(fx["gates"] / "left_gate.py", word="blocked",
+                extra=DETACH.format(pid=str(pid_file)))
+    try:
+        start = time.time()
+        code = run(fx, "blocked", entries=[entry('python3 "{}"'.format(left), timeout=20)])
+        took = time.time() - start
+        out = capsys.readouterr().out.strip().splitlines()
+    finally:
+        _reap(pid_file)
+    assert took < 6, took
+    assert code == 1
+    assert out[1] == "- {}: left_gate.py refuses the draft: blocked".format(left)
+
+
+def test_a_detached_child_after_a_timeout_does_not_hold_the_reader(fx, capsys):
+    pid_file = fx["tmp"] / "detached.pid"
+    slow = gate(fx["gates"] / "slow_gate.py", extra=DETACH.format(pid=str(pid_file))
+                + '    time.sleep(60)')
+    try:
+        start = time.time()
+        code = run(fx, "blocked", entries=[entry('python3 "{}"'.format(slow), timeout=1)])
+        took = time.time() - start
+        out = capsys.readouterr().out.strip().splitlines()
+    finally:
+        _reap(pid_file)
+    assert took < 6, took
+    assert code == 3
+    assert out[1] == "- {}: did not read (timeout after 1s)".format(slow)
+
+
+def test_the_deadline_reports_the_slow_gate_and_keeps_the_fast_objection(fx, capsys):
+    slow = gate(fx["gates"] / "slow_gate.py", extra='    time.sleep(60)')
+    blocker = gate(fx["gates"] / "word_gate.py", word="blocked")
+    write_settings(fx["claude"] / "settings.json", [
+        entry('python3 "{}"'.format(slow), timeout=60), entry('python3 "{}"'.format(blocker))])
+    draft = fx["tmp"] / "draft.txt"
+    draft.write_text("blocked", encoding="utf-8")
+    start = time.time()
+    code = preflight.main(["--file", str(draft), "--project", str(fx["project"]),
+                           "--session", "s1", "--home", str(fx["home"])],
+                          claude_dir=str(fx["claude"]), deadline_s=2)
+    assert time.time() - start < 10
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 1
+    assert out == ["1 gates read the draft, 1 object.",
+                   "- {}: word_gate.py refuses the draft: blocked".format(blocker),
+                   "- {}: did not read (deadline)".format(slow)]
+
+
+DRIVER = '''import sys
+sys.path.insert(0, {gates!r})
+from gatekit import preflight
+sys.exit(preflight.main(sys.argv[2:], claude_dir=sys.argv[1]))
+'''
+
+
+def test_a_terminated_reader_leaves_no_gate_running(fx):
+    pid_file = fx["tmp"] / "gate.pid"
+    slow = gate(fx["gates"] / "slow_gate.py",
+                extra='    open({!r}, "w").write(str(os.getpid()))\n    time.sleep(60)'.format(
+                    str(pid_file)))
+    write_settings(fx["claude"] / "settings.json", [entry('python3 "{}"'.format(slow))])
+    driver = fx["tmp"] / "driver.py"
+    driver.write_text(DRIVER.format(gates=os.path.join(REPO, "gates")), encoding="utf-8")
+    draft = fx["tmp"] / "draft.txt"
+    draft.write_text("blocked", encoding="utf-8")
+    reader = subprocess.Popen([sys.executable, str(driver), str(fx["claude"]), "--file",
+                               str(draft), "--project", str(fx["project"]), "--session", "s1",
+                               "--home", str(fx["home"])], env=clean_env(),
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(300):
+        if pid_file.exists() and pid_file.read_text():
+            break
+        time.sleep(0.1)
+    gate_pid = int(pid_file.read_text())
+    reader.terminate()
+    assert reader.wait(timeout=20) == 143
+    for _ in range(50):
+        try:
+            os.kill(gate_pid, 0)
+        except OSError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(gate_pid, 9)
+        pytest.fail("the gate outlived its reader")
+
+
+def test_an_unguarded_message_is_a_gate_that_did_not_read(fx, capsys):
+    early = gate(fx["gates"] / "early_gate.py", extra=(
+        '    print(json.dumps({"systemMessage": "early_gate.py crashed (x): this turn goes on '
+        'UNGUARDED."}))\n    return 0'))
+    code = run(fx, "A clean answer.", entries=[entry('python3 "{}"'.format(early))])
+    out = capsys.readouterr().out.strip().splitlines()
+    assert code == 3
+    assert out[1].startswith("- {}: did not read (".format(early)) and "UNGUARDED" in out[1]

@@ -687,12 +687,12 @@ def crashed(hook, event, kind, detail):
                 fh.write(now_iso())
         except OSError:
             pass
-    else:
-        status = autofix(hook, ok=False)
+    where = "not recorded (a draft read)" if quiet else \
+        "Recorded in {} (crash command: {})".format(ledger_path(), status)
     print(json.dumps({"systemMessage": (
-        "{} {} ({}): this {} goes on UNGUARDED. Recorded in {} (crash command: {}).".format(
+        "{} {} ({}): this {} goes on UNGUARDED. {}.".format(
             hook, "crashed" if kind == "crash" else "timed out", detail[-200:],
-            "turn" if event == "Stop" else "call", ledger_path(), status))},
+            "turn" if event == "Stop" else "call", where))},
         ensure_ascii=False))
     sys.stdout.flush()
     return PREFLIGHT_CRASH_EXIT if quiet else 0

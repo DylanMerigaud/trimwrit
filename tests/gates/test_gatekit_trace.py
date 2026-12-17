@@ -658,7 +658,8 @@ def test_preflight_counts_nothing(at_home, capsys):
     assert trace.autofix("gate_b.py", ok=False, detail="x") != "spawned"
     trace.recovered("gate_b.py")
     assert trace.crashed("gate_b.py", "Stop", "crash", "boom") == 3
-    assert "boom" in json.loads(capsys.readouterr().out)["systemMessage"]
+    said = json.loads(capsys.readouterr().out)["systemMessage"]
+    assert "boom" in said and "not recorded (a draft read)" in said and "Recorded in" not in said
     after = sorted(os.path.join(d, f) for d, _, fs in os.walk(str(at_home)) for f in fs)
     assert after == before and {f: os.path.getsize(f) for f in after} == sizes
     assert trace.refused_len(draft) is None
