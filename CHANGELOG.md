@@ -1,5 +1,13 @@
 # Changelog
 
+## bare-id-gate 0.9.0, 2026-12-18
+
+- **The prime no longer offers a way to skip the plain line that leads to a refusal.** "Two short
+  paragraphs, under 60 words" was taken by its shape: eight of nine refused replies held two
+  paragraphs of 84 to 126 words. The line is the default; only one or two short sentences go
+  without it. Replayed on 8 refused turns, 3 answers each: 0 of 24 refused.
+- The prime names web addresses; a label "non bloquant" is not a report of something blocked.
+
 ## gatekit: three refused passes per answer, and a draft read by every gate, 2026-12-18
 
 Every Stop plugin takes a minor version (bare-id-gate 0.8.0, choice-gate 0.4.0, claim-gate 0.8.0,

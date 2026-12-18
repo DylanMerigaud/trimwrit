@@ -630,8 +630,7 @@ def test_the_four_shape_replays_are_refused_and_hold_the_shape_the_prime_names()
         assert gate.plain_words_miss(r["final_message"], BARE) == "missing"
         assert _shape(r["final_message"])
     text = gate.prime_text()
-    assert "holds a list" in text and "three paragraphs or more" in text
-    assert "go by the shape" in text
+    assert "Only a reply of one or two short sentences in all goes without it" in text
 
 
 def test_a_missing_line_refusal_names_the_count_and_the_shape(tmp_path):
@@ -639,7 +638,7 @@ def test_a_missing_line_refusal_names_the_count_and_the_shape(tmp_path):
     reason = blocked(run_py(NAME, SCRIPT, stop(path, "shape"), tmp_path))
     n = gate.word_count(SHAPE_REPLAYS[0]["final_message"])
     assert "({} words, the line is owed from {})".format(n, gate.MIN_WORDS) in reason
-    assert "any reply with a list or three paragraphs or more carries the line" in reason
+    assert "every reply past two short sentences opens with the line" in reason
 
 
 def test_a_train_line_is_a_plain_word_and_a_house_acronym_is_not():
@@ -773,3 +772,44 @@ def test_an_over_long_refusal_counts_the_sentences():
     line, _, _ = CONTENT_RELAPSES[3]
     miss = gate.plain_words_miss(line + "\n\n" + SHAPE_REPLAYS[0]["final_message"], USER_EXTRA)
     assert "(it has 3 sentences now)" in miss, miss
+
+
+# ---- the same lesson after 0.7.0 (2026-12-18): the prime's own way out ---------------------
+# Two sessions, every prompt primed. Eight of the nine replies with no line held two paragraphs
+# and no list: "or answer in two short paragraphs, under 60 words" was taken by its shape. One is
+# replayed, names changed.
+TWO_PARAGRAPHS = (
+    "L'abbé Martin est retiré de la liste, il reste 42 envois (le clergé se réduit à l'abbé "
+    "Durand et l'abbé Petit).\n\nPour l'hébergeur, non : leur page de facturation, lue à "
+    "l'instant, dit que les requêtes vers des fichiers fixes sont gratuites et illimitées, et "
+    "que leur stockage ne coûte rien. Notre site n'est fait que de cela, donc 100 invités "
+    "regardant toutes les photos ne déclenchent ni plafond ni facture. Seul point non vérifié : "
+    "cette page ne parle pas du volume de données transféré.")
+
+
+def test_two_paragraphs_with_no_list_owe_the_line_and_the_prime_says_so():
+    assert not re.search(r"^[-*+]", TWO_PARAGRAPHS, re.M) and TWO_PARAGRAPHS.count("\n\n") == 1
+    assert gate.plain_words_miss(TWO_PARAGRAPHS, BARE) == "missing"
+    assert gate.sentence_count(TWO_PARAGRAPHS) > 2
+    text = gate.prime_text()
+    assert "two paragraphs of plain prose with no list carry it too" in text
+    assert "answer in two short paragraphs" not in text and "skip the line" not in text
+    assert "the line and two or three sentences under it are the whole reply" in text
+
+
+def test_the_prime_names_the_web_address_that_leaked():
+    line = "En clair : oui, le site est prêt. La nouvelle adresse est fete.exemple.com/souvenir."
+    miss = gate.plain_words_miss(line + "\n\n" + TWO_PARAGRAPHS, BARE)
+    assert miss and "a link or a path" in miss, miss
+    assert "no link or web address" in gate.prime_text()
+
+
+def test_non_bloquant_is_not_a_report_of_something_blocked():
+    body = "En clair : la boîte peinte est prête, rien à faire.\n\n" + TWO_PARAGRAPHS + "\n\n"
+    for label in ("**Encore visible, non bloquant** : les portes.",
+                  "**Encore visible, non-bloquant** : les portes."):
+        assert gate.plain_words_miss(body + label, BARE) is None, label
+    for label in ("**Bloquant** : les portes.", "**Non, bloquant** : les portes.",
+                  "**Non bloquant, puis bloqué** : les portes."):
+        miss = gate.plain_words_miss(body + label, BARE)
+        assert miss and miss.startswith("the message reports something blocked"), label

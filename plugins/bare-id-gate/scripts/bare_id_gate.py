@@ -241,8 +241,6 @@ PLAIN_MAX_WORDS = 40
 # What the producer is told to aim at: the over-long lines of the lesson of 2026-11-25 ran 41 to
 # 47 words, written to the limit with no counter; a target well under it is hit.
 PLAIN_TARGET_WORDS = 25
-# A reply that skips the line aims well under MIN_WORDS: told "under 80" one ran 83.
-SHORT_TARGET_WORDS = 60
 MARKERS = ["en clair", "en mots simples", "concr\u00e8tement", "concretement", "in plain words",
            "in plain terms", "plainly"]
 MARKER = re.compile(r"^[ \t]*(?:[-*+][ \t]+)?(?:\*\*|__)?[ \t]*(?:" + "|".join(MARKERS) + r")"
@@ -284,7 +282,9 @@ HOUSE_WORDS = ["harness", "fixer", "fixers", "hook", "hooks", "gate", "gates", "
                "workers", "builder", "pipeline", "scheduler", "backlog", "ledger", "eval",
                "evals", "autofix"]
 # A word that says something is stuck, in the prose around the plain line.
-STUCK = re.compile(r"(?<![\w-])(?:bloqu\w*|coinc\w*|stuck|blocked|blocker\w*|blocking)(?![\w-])",
+# "non bloquant" says nothing is held, as "non-bloquant" does (2026-12-15: a label "Encore
+# visible, non bloquant" was refused as a report of something blocked).
+STUCK = re.compile(r"(?<![\w-])(?<!\bnon )(?:bloqu\w*|coinc\w*|stuck|blocked|blocker\w*|blocking)(?![\w-])",
                    re.I)
 # What a plain line says about it: blocked, stuck, waiting, missing, refused, still to do, or
 # that nothing is. A plain line that names the hold in other words ("deux informations manquent",
@@ -422,8 +422,8 @@ def plain_words_miss(text, cfg=None):
 def plain_reason(miss, n=None):
     head = ("The final message explains at length ({}words, the line is owed from {}) and never "
             "says, in plain words, what it is about. You do not count words while you write: from "
-            "now on, any reply with a list or three paragraphs or more carries the line, whatever "
-            "its length.".format("{} ".format(n) if n else "", MIN_WORDS)
+            "now on, every reply past two short sentences opens with the line, two paragraphs of "
+            "plain prose included.".format("{} ".format(n) if n else "", MIN_WORDS)
             if miss == "missing" else
             "The plain-words line of the final message is not plain: {}.".format(miss))
     return (head + " The user often does not know the tool, the setting or the mechanism you "
@@ -657,22 +657,34 @@ PRIME_EVENTS = ("UserPromptSubmit", "SessionStart")
 # heading. 38 of the 46 over-long lines had three sentences or more; of 369 lines of one or two
 # sentences, 8 ran over. So the prime names what the writer can see: two sentences, the acronyms
 # that leaked, every house word of the configuration in both languages, the blocked heading.
+# 2026-12-18, the same lesson after 0.7.0: two sessions, every prompt primed, twelve refusals, nine
+# with no line. Eight of the nine held no list and two paragraphs, 84 to 126 words: the way out the
+# prime itself offered ("or answer in two short paragraphs, no list, under 60 words, and skip the
+# line"), taken by its shape, its word count unseen. On 11 days of final messages 39 of the 132
+# long replies with no line had that shape. Eight refused turns were replayed on the tail of their
+# own session, three answers each: a way out at "three sentences at most" was gamed with run-on
+# sentences (6 of 24 refused, 83 to 104 words), so any way out near the limit leaks. The line is now
+# the default, a short answer being the line and two or three sentences: 0 of 24 refused, at 70 to
+# 144 words, where the line asked with no word on length drew replies of 96 to 167. The other three
+# refusals: a site's address, "ESN", and "non bloquant" (a misreading, see STUCK).
 def prime_text(cfg=None):
     house = ", ".join(sorted(set(house_words(_settings(cfg)))))
-    return ("Before you send the reply that ends this turn: if it holds a list, or three "
-            "paragraphs or more, or runs past {} words (you do not count words while you write, "
-            "so go by the shape: a three-bullet answer of a few lines is already past it), it "
-            "carries ONE line headed \"En clair :\" (French reply) or \"In plain words:\" "
-            "(English), first, followed by a blank line: what it is, what it changes for the "
-            "user, what they have to do. That line is two short sentences at most, about {} "
-            "words: a third sentence is how it runs past {}, the limit. It holds no code, file, "
-            "command or id, no acronym even a common one (RAM, IP, PR, CSV: say the memory, the "
-            "address, the change, the spreadsheet), and none of these words for the machine's "
-            "parts, in any language: {}. If a heading or a bold label of the reply says something "
-            "is or was blocked (bloque, bloquait, blocked), the line says what, why, and whether "
-            "it still is. Or answer in two short paragraphs, no list, under {} words, and skip "
-            "the line. (bare-id-gate)".format(MIN_WORDS, PLAIN_TARGET_WORDS, PLAIN_MAX_WORDS,
-                                               house, SHORT_TARGET_WORDS))
+    return ("Before you send the reply that ends this turn: it opens with ONE line headed \"En "
+            "clair :\" (French reply) or \"In plain words:\" (English), followed by a blank "
+            "line: what it is, what it changes for the user, what they have to do. Only a reply "
+            "of one or two short sentences in all goes without it; two paragraphs of plain prose "
+            "with no list carry it too (past {} words a reply without it is refused, and you do "
+            "not count words while you write). Keep the whole reply short: when the answer is "
+            "simple, the line and two or three sentences under it are the whole reply, with no "
+            "heading and no list, and nothing said in the line is said again. That line is two "
+            "short sentences at most, about {} words: a third sentence is how it runs past {}, "
+            "the limit. It holds no code, file, command or id, no link or web address even of the "
+            "user's own site (say the site), no acronym even a common one (RAM, GB, IP, PR, CSV, "
+            "ESN: say the memory, the size, the address, the change, the spreadsheet, the "
+            "consulting firms), and none of these words for the machine's parts, in any language: "
+            "{}. If a heading or a bold label of the reply says something is or was blocked "
+            "(bloque, bloquait, blocked), the line says what, why, and whether it still is. "
+            "(bare-id-gate)".format(MIN_WORDS, PLAIN_TARGET_WORDS, PLAIN_MAX_WORDS, house))
 
 
 def on_prime():

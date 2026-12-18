@@ -116,6 +116,16 @@ word, asks for two short sentences at most, names the acronyms that leaked and t
 heading; an over-long refusal says how many sentences the line has. The five lines are replayed
 in `tests/gates/test_bare_id_gate.py`.
 
+0.9.0: past 0.7.0 two sessions were refused twelve times, every prompt primed. Eight of the nine
+replies with no line held two paragraphs and no list, 84 to 126 words: the prime itself offered
+"two short paragraphs, under 60 words" as a way to skip the line, and a writer sees the two
+paragraphs, not the words. Replayed on the tail of their own sessions (8 turns, 3 answers each), a
+way out at three sentences was still gamed with run-on sentences (6 of 24 refused). The line is now
+the default, only a reply of one or two short sentences goes without it, and a short answer is the
+line and two or three sentences under it: 0 of 24 refused, replies no longer than before. The prime
+also names web addresses, and a label saying "non bloquant" no longer reads as a report of something
+blocked ("non-bloquant" already did not).
+
 0.6.0: four corrections in four weeks asked what a bare common noun meant: "ok mais banque de
 quoi?", "plafond quotidien de quoi?", "table prevu ca veut dire quoi?", and "À la création
 seulement => uu parle de reoon du coup? pk tu nome pas". The last reply's plain line said "the
