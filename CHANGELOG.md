@@ -1,5 +1,19 @@
 # Changelog
 
+## choice-gate 0.5.0, 2026-12-21
+
+- **A pick that falls short of "all our features" is refused.** When the user asked for a pick
+  covering all his needs ("just pick the most trendy/hipster with all our feature") and a line
+  of the answer that picks or offers a candidate says it lacks something ("l'outil choisi ne
+  maquille pas l'empreinte ... ton choix entre deux outils"), Stop refuses it: search further,
+  or say the search found none with what each candidate lacks. The 2026-11-21 door only knew
+  excluded items, repeats and unstated premises, so correction 0917 of 2026-12-17 ("cherche un
+  outil qui repond a tout. cmme je t'ai demander depuis le debut") went past it. Replayed on
+  6,764 typed turns: 1 refusal, that one.
+- "je t'ai demande", "i asked" are repeats; a marker standing alone hands the ledger back with
+  the clause before it, and arms no word check.
+  A cross-session message is never a typed prompt.
+
 ## trimwrit 0.16.9, 2026-12-21
 
 - **A bank run whose model could not be asked is refused, never released.** A case that errored

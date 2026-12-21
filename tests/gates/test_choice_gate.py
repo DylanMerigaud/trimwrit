@@ -381,3 +381,50 @@ def test_a_torn_ledger_line_never_crashes_a_hook(tmp_path):
     r = session_start(tmp_path, "torn", "compact")
     assert "champomy" in r.stdout and "pas de coca" in r.stdout
     blocked(stop(tmp_path, "torn", "- 2 champomy"))
+
+
+# Correction 0917 (2026-12-17, growth-cockpit): the pick he asked to cover all his needs was
+# settled on a tool the answer itself said lacked one, and he had to ask again.
+ALL_NEEDS = "dont do for all... just pick the most trendy/hipster with all our feature. and test with this one"
+GAP_ANSWER = ("En clair : non, l'outil choisi ne maquille pas l'empreinte du navigateur, il montre "
+              "celle de notre serveur. La migration n'est donc pas faite, elle attend ton choix "
+              "entre deux outils.\n\n- **Gain rapide**: migrer tout de suite vers zendriver, sans "
+              "maquillage d'empreinte.\n**Choix**: Long terme.")
+EVENT_0917 = ("cherche un outil qui repond a tout. cmme je t'ai demander depuis le debut. ou alors "
+              "test avec un truc par dessus zendriver")
+
+
+def test_a_pick_short_of_all_needs_is_refused(tmp_path):
+    prompt(tmp_path, "s0917", "compare the best stealth browsers chromium based with full headed "
+                              "mode and proxy")
+    prompt(tmp_path, "s0917", ALL_NEEDS)
+    reason = blocked(stop(tmp_path, "s0917", GAP_ANSWER))
+    assert "all our feature" in reason and "covers everything" in reason
+
+
+@pytest.mark.parametrize("answer", [
+    "**Choix : je migre vers zendriver + empreinte masquee en windows.** Il remplit ton exigence "
+    "et va plus vite, meme sans lire plus de pages.",
+    "Aucun outil gratuit ne couvre tout a la fois : zendriver ne masque pas l'empreinte, "
+    "CloakBrowser limite a un navigateur. **Choix**: zendriver sans masque.",
+    "En clair : j'ai trouve une combinaison qui coche tout, son essai tourne.",
+])
+def test_a_pick_that_covers_or_a_search_that_found_none_passes(tmp_path, answer):
+    prompt(tmp_path, "s0917ok", ALL_NEEDS)
+    passed(stop(tmp_path, "s0917ok", answer))
+
+
+def test_no_requirement_of_all_no_refusal(tmp_path):
+    prompt(tmp_path, "s0917none", "compare the best stealth browsers chromium based")
+    passed(stop(tmp_path, "s0917none", GAP_ANSWER))
+
+
+def test_je_tai_demande_repeats_the_clause_before(tmp_path):
+    r = prompt(tmp_path, "s0917rep", EVENT_0917)
+    assert "repeating a choice" in r.stdout and "cherche un outil" in r.stdout
+    passed(stop(tmp_path, "s0917rep", "En clair : j'ai trouve une combinaison qui coche tout."))
+
+
+def test_a_cross_session_message_is_not_typed(tmp_path):
+    r = prompt(tmp_path, "xs", "Another Claude session sent a message:\nas i asked, ship it")
+    assert r.stdout.strip() == ""

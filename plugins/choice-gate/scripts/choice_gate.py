@@ -22,7 +22,9 @@ Four hooks, one script:
 - Stop: the final message is refused when (a) a line keeps something the user excluded in this
   session ("Remove champomy", "pas de pack de coca cherry", "aldi pour les bouteilles que
   carrefour") with no removal word on that line, or (b) the user just repeated a choice and the
-  answer names under half of the words of what he repeated. After three blocks in a row the turn
+  answer names under half of the words of what he repeated, or (c) the user asked that the pick
+  cover all his needs ("with all our feature") and the answer settles on a candidate it says
+  lacks one, never saying a search for one that covers everything found none. After three blocks in a row the turn
   ends (gatekit chain cap). A SubagentStop is ignored.
 - PreToolUse on a file edit (`--tool`): while a typed order that the work goes through a subagent
   stands ("SOUS AGENT, JE TAVAIS DIT SOUS AGENT QUAND IMPLEM DAILY", lesson
@@ -55,7 +57,8 @@ POSSESSIVE = {"ton", "ta", "tes", "mon", "ma", "mes", "son", "sa", "ses", "notre
 
 NOT_A_PROMPT = ("<task-notification>", "<local-command", "<system-reminder>",
                 "This session is being continued", "[Request interrupted",
-                "Stop hook feedback:", "Base directory for this skill:", "<command-")
+                "Stop hook feedback:", "Base directory for this skill:", "<command-",
+                "Another Claude session sent a message")
 
 STOP = set("""
 a au aux avec ce ces cet cette c ca dans de des du en et est il ils je j la le les l leur lui ma
@@ -65,6 +68,7 @@ fait faire peut etre plus moins comme quand si non oui ok ouais deja sinon peu g
 the an and or of to in on for with is are be it this that these those you your my me we our
 not no but so as at by from just also still then than very too before after again yes
 said told dit avait ai great good nice were was had have
+depuis debut start beginning since cmme demande demander asked
 """.split())
 
 CHOICE_SRC = (
@@ -76,7 +80,7 @@ CHOICE_SRC = (
     r"on compte|compte pour|on se dit|non|wrong|pas bon|ca me va pas|remplace\w*|replace\w*)\b")
 REPEAT_SRC = (
     r"(?:\b(?:i said|as i said|like i said|i told you|told you|i already said|"
-    r"je\s+t\s*'?\s*(?:ai|avais)\s+(?:deja\s+)?dit|"
+    r"je\s+t\s*'?\s*(?:ai|avais)\s+(?:deja\s+)?(?:dit|demande\w*)|i asked(?: you)?|as i asked|"
     r"on\s+(?:l\s*'?\s*)?avait\s+(?:pas\s+|aussi\s+|deja\s+)?dit|on\s+a\s+dit|deja\s+dit)"
     r"|(?:\b|(?<=qu)|(?<=que))j\s*'?\s*ai\s+(?:deja\s+)?dit)\b")
 REMOVE_SRC = (
@@ -93,6 +97,35 @@ REMOVAL_CTX_SRC = (
     r"la place|en moins|avant|before|etait|avai\w*|was|deleted|cut|vs|versus|compare\w*|que (?:la|le|les|l')|"
     r"sans|pas de|pas d'|aucun\w*|no|not|without|instead|au lieu|remplac\w*|replac\w*|"
     r"exclu\w*|plutot que|rather than|ni)\b")
+
+# A search the user asked to cover ALL his needs ("pick the most trendy/hipster with all our
+# feature", 2026-12-17), and the answer that settles on a candidate it says lacks one of them
+# ("l'outil choisi ne maquille pas l'empreinte ... elle attend ton choix entre deux outils"),
+# never saying a search for one that covers everything found none. Dylan's next words: "cherche
+# un outil qui repond a tout. cmme je t'ai demander depuis le debut" (lesson
+# s:session-feedback-dropped-not-applied, correction 0917).
+ALL_REQ_SRC = (
+    r"\b(?:with|avec)\s+(?:all|toutes?|tous)\s+(?:our|nos|les|mes|my|the)\s+"
+    r"(?:features?|fonctionnalites?|besoins?|criteres?|needs?|requirements?)\b"
+    r"|\b(?:all|toutes?)\s+(?:our|nos|mes|my)\s+"
+    r"(?:features?|fonctionnalites?|besoins?|criteres?|needs?|requirements?)\b"
+    r"|\b(?:repond\w*|reponde|couvr\w*|covers?|handles?|does)\s+(?:a\s+)?(?:tout|everything)\b"
+    r"|\b(?:qui|that|which)\s+(?:fait|does)\s+(?:tout|everything)\b")
+PICK_LINE_SRC = (
+    r"^\W*(?:pick|choix|reco\w*|recommand\w*|recommended|options?\s*\d*|quick win|gain rapide|"
+    r"long (?:term|terme)|conclusion|\d+\s*[.)])\b"
+    r"|\b(?:recommended|recommande|je retiens|i pick|the pick is|my pick|mon choix|"
+    r"ton choix entre|your pick between)\b")
+GAP_SRC = (
+    r"\b(?:sans|without|lacks?|lacking|missing|manque\w*|does\s*n[o']?t|doesn'?t|do not)\b"
+    r"|\bne\s+(?:\w+\s+){1,2}pas\b|\bn'\w+\s+(?:\w+\s+)?pas\b")
+FULFILS_SRC = (r"\b(?:remplit|rempli|meets|fulfils?|fulfills?|satisf\w*|couvre|covers|coche|"
+               r"checks every|repond a (?:tout|ton|ta|tes))\b")
+NONE_COVERS_SRC = (
+    r"\b(?:aucun\w*|none|no\s+(?:\w+\s+)?(?:tool|candidate|option|outil))\b[^.\n]{0,80}"
+    r"\b(?:couvr\w*|covers?|fait\s+tout|does\s+(?:it\s+)?all|repond\w*\s+a\s+tout|reuni\w*|"
+    r"has\s+(?:them\s+)?all|meets?\s+all|all\s+(?:of\s+)?(?:our|the|your|these)|"
+    r"tout\s+a\s+la\s+fois|tous\s+(?:nos|les|tes)|toutes\s+(?:nos|les|tes))")
 
 # A claim, in the answer, of what the user wants, plans, said or asked (lesson
 # s:assumed-dylan-plan-never-stated). A conditional ("si tu veux", "if you want") or a question
@@ -159,6 +192,11 @@ quelles vaut mieux crois pense what how where when which why should would could
 """.split())
 
 CHOICE = re.compile(CHOICE_SRC)
+ALL_REQ = re.compile(ALL_REQ_SRC)
+PICK_LINE = re.compile(PICK_LINE_SRC)
+GAP = re.compile(GAP_SRC)
+FULFILS = re.compile(FULFILS_SRC)
+NONE_COVERS = re.compile(NONE_COVERS_SRC)
 ATTRIB = re.compile(ATTRIB_SRC)
 NOT_A_CLAIM = re.compile(NOT_A_CLAIM_SRC)
 DISPUTE = re.compile(DISPUTE_SRC)
@@ -287,7 +325,8 @@ def insist_words(prompt):
     noir), with the clause, or ([], None) when it repeats nothing."""
     if not is_typed(prompt):
         return [], None
-    for c in clauses(prompt):
+    cs = clauses(prompt)
+    for i, c in enumerate(cs):
         f = fold(c)
         m = REPEAT.search(f)
         if not m:
@@ -295,6 +334,12 @@ def insist_words(prompt):
         after = significant(re.split(r"=>|->|[,;(]", f[m.end():])[0])
         before = significant(re.split(r"=>|->|[,;)]", f[:m.start()])[-1])
         picked = after[:INSIST_WORDS] if after else before[-INSIST_WORDS:]
+        if not picked and i:
+            # "cherche un outil qui repond a tout. cmme je t'ai demander depuis le debut": the
+            # marker stands alone, what he repeats is the clause before it. Its words are an
+            # ask, not an item a list must name ("coche tout" answers "repond a tout"), so the
+            # ledger goes back as context and no word check is armed.
+            return [], cs[i - 1] + " " + c
         if picked:
             return picked, c
     return [], None
@@ -347,6 +392,28 @@ def unstated_claim(final_text, entries):
         missing = [w for w in ws if not _typed(said, w)]
         if len(ws) - len(missing) < (len(ws) + 1) // 2:
             return sent, missing
+    return None
+
+
+def requirement_of_all(entries):
+    """The clause where the user asked that the pick cover all his needs, or None."""
+    for e in entries:
+        if ALL_REQ.search(fold(e.get("text") or "")):
+            return e.get("text")
+    return None
+
+
+def gap_picked(final_text):
+    """The line of the answer that picks or offers a candidate while saying it lacks something,
+    or None. A line saying the pick covers the need, and an answer saying the search found no
+    candidate that covers everything, are no gap."""
+    f = fold(final_text)
+    if NONE_COVERS.search(f):
+        return None
+    for line in (final_text or "").splitlines():
+        fl = fold(line)
+        if PICK_LINE.search(fl) and GAP.search(fl) and not FULFILS.search(fl):
+            return line.strip()
     return None
 
 
@@ -528,7 +595,7 @@ def on_prompt():
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
                                                  "additionalContext": context}},
                          ensure_ascii=False))
-    elif ws:
+    elif clause:
         context = ("choice-gate: the user is repeating a choice he already stated (\"{}\"): an "
                    "earlier answer dropped it. Apply it in full now, and every other choice "
                    "below, and say in the answer what changed for it.\n\n{}").format(
@@ -576,6 +643,15 @@ def judge(final_text, entries, insist, disputed=None):
             "this session: \"{}\" ({} appear in none of his messages). Answer the question he "
             "asked, from his own words; if you infer a plan, ask him instead of stating it, or "
             "quote where he said it. (choice-gate)").format(sent[:200], ", ".join(missing))
+    need = requirement_of_all(entries)
+    gap = need and gap_picked(final_text)
+    if gap:
+        return "requirement_gap_picked", (
+            "The user asked for one that covers all his needs (\"{}\"), and the answer settles "
+            "on, or asks him to choose between, candidates it says fall short: \"{}\". Search "
+            "further for one that covers everything (or a combination that does) and test it, "
+            "then answer; if the search finds none, say so plainly, naming the candidates "
+            "checked and what each lacks. (choice-gate)").format(need[:200], gap[:200])
     hit = kept_exclusion(final_text, live_exclusions(entries))
     if hit:
         x, line = hit

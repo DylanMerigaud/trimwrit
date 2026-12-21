@@ -30,6 +30,16 @@ Four hooks, one script (`scripts/choice_gate.py`):
   - the user just repeated a choice and the answer names under half of the words of what he
     repeated (typos tolerated: "riselsing" finds "Riesling", "pino" finds "Pinot").
 
+  - the user asked for a pick that covers all his needs ("just pick the most trendy/hipster
+    with all our feature", "un outil qui repond a tout") and a line of the answer that picks or
+    offers a candidate says it lacks something ("l'outil choisi ne maquille pas l'empreinte ...
+    ton choix entre deux outils"), unless that line says the pick covers the need or the answer
+    says the search found no candidate covering everything. Correction 0917 of 2026-12-17
+    ("cherche un outil qui repond a tout. cmme je t'ai demander depuis le debut"); replayed on
+    6,764 typed turns of the hub's transcripts: 1 refusal, that one.
+  - "comme je t'ai demande", "i asked" count as a repeat; a repeat marker standing alone takes
+    the clause before it: the ledger goes back as context, no word check is armed.
+
   - the answer puts on the user a plan, a wish or a statement he never typed ("puisque tu veux
     changer de jour", "you said", "ton plan de"): under half of the claimed words appear in any
     of his prompts of the session. A conditional ("si tu veux"), a question or a quote claims
