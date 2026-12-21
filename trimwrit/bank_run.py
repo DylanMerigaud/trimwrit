@@ -604,6 +604,30 @@ def _cost_refusals(bank_dir, run_file, model, results):
     return out
 
 
+# The words of a call the model never read: the credential was spent or a usage breaker held the
+# topic (growth-cockpit career/evals-core/headless.py NO_CREDENTIAL_ANSWERS and the deferral JSON
+# of scripts/usage_breaker.py and sched/claude_hold.py). A row failed this way says nothing about
+# the reader; a release written from it unreleased a passing producer (reply-classify-evals,
+# 2026-12-19: 140 of 264 cases errored in a quota window, accuracy 0.4545, passed false; the
+# same reader reran 0.947 on 2026-12-21).
+NO_MODEL_ANSWER_MARKS = ("no claude credential can answer", '"deferred": "usage-breaker"',
+                         '"deferred": "claude-hold"')
+
+
+def _no_answer_refusals(bank_dir, results):
+    """no-model-answer: a run where a case errored because no model could be asked is not a
+    reading, so it is refused (RELEASE.json left as it was), never written as a failed release."""
+    spent = [str(i) for i, r in results
+             if r["error"] and any(m in r["error"] for m in NO_MODEL_ANSWER_MARKS)]
+    if not spent:
+        return []
+    return [_bank.Refusal(
+        "no-model-answer", bank_dir,
+        "{} cases got no model answer (credential spent or usage held; first: {})".format(
+            len(spent), ", ".join(spent[:5])),
+        "rerun when a credential answers: the answers already read stay in RUNS/cache.jsonl")]
+
+
 def _write_refused(bank_dir, cases, results, refusals):
     """The rows a refused run answered, to RUNS/<stamp>.refused.jsonl: what was paid for, kept
     as evidence (never a run, never the cache)."""
@@ -845,8 +869,11 @@ def main(run_file, argv=None, module=None, engine_impls=None):
     if model is not None:
         refusals += _cost_refusals(bank_dir, run_file, model,
                                    [(c["id"], main_res[c["id"]]) for c in cases])
+    refusals += _no_answer_refusals(bank_dir, [(c["id"], main_res[c["id"]]) for c in cases])
     refusals = unwaived(refusals)
     if refusals:
+        if all(r.rule == "no-model-answer" for r in refusals):
+            cache.flush()  # the answers the model did give are its own: the rerun starts from them
         _write_refused(bank_dir, cases, main_res, refusals)
         return _refuse(refusals)
     cache.flush()

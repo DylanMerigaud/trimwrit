@@ -252,6 +252,26 @@ def test_an_answer_that_raises_is_a_wrong_row_not_an_abort(tmp_path):
     assert "ValueError: no answer" in bad["error"]
 
 
+def test_a_run_whose_credential_was_spent_is_refused_and_keeps_the_release(tmp_path):
+    """reply-classify-evals, 2026-12-19: 140 of 264 cases errored in a quota window and the run
+    wrote passed false over a passing release, unreleasing the producer. Such a run is not a
+    reading: refused, RELEASE.json untouched, the answers read kept for the rerun."""
+    d = make_bank(tmp_path, model="claude-sonnet-5-5", effort="medium", body=NOTE + "\n" + PARITY,
+                  extra="def cache_key(case):\n    return [case['id'], case['input']]\n")
+    assert run(d, "--no-probe")[0] == 0
+    before = (d / "RELEASE.json").read_text()
+    (d / "RUNS" / "cache.jsonl").unlink()
+    (d / "run.py").write_text((d / "run.py").read_text().replace(
+        NOTE, 'if case["id"] in ("c03", "c07"):\n'
+        '        raise RuntimeError("no read after 3 calls: no claude credential can answer: '
+        'the headless token is in its quota window")\n    ' + NOTE))
+    code, _, _, refusals = run(d, "--no-probe")
+    assert code == 65 and [r["rule"] for r in refusals] == ["no-model-answer"]
+    assert (d / "RELEASE.json").read_text() == before
+    cached = (d / "RUNS" / "cache.jsonl").read_text().splitlines()
+    assert len(cached) == 38
+
+
 def test_a_schema_2_release_is_voided_by_changed_inputs_and_restored_by_a_rerun(tmp_path):
     d = make_bank(tmp_path)
     assert run(d)[0] == 0

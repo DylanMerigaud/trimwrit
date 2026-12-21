@@ -1,5 +1,14 @@
 # Changelog
 
+## trimwrit 0.16.9, 2026-12-21
+
+- **A bank run whose model could not be asked is refused, never released.** A case that errored
+  because the credential was spent or a usage breaker held the topic (`NO_MODEL_ANSWER_MARKS`)
+  makes the run a `no-model-answer` refusal (exit 65): RELEASE.json stays as it was, the answers
+  the model did give stay in the cache for the rerun. reply-classify-evals, 2026-12-19: 140 of
+  264 cases errored in a quota window, the run wrote passed false (accuracy 0.4545) and
+  unreleased a producer that reran at 0.947.
+
 ## bare-id-gate 0.9.0, 2026-12-18
 
 - **The prime no longer offers a way to skip the plain line that leads to a refusal.** "Two short

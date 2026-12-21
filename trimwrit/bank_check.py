@@ -118,7 +118,7 @@ BANK_SUFFIX = "-evals"
 SKIP_DIRS = ("RUNS", "__pycache__")
 SELF_CHECK_TIMEOUT = 120
 # rules only a release run shows: never read as "no longer triggered"
-RUN_ONLY_RULES = ("cost-not-recorded", "no-repeat")
+RUN_ONLY_RULES = ("cost-not-recorded", "no-repeat", "no-model-answer")
 # rules the static lint may miss (the grader mutation, constants assigned from an expression, a
 # stray model id seen at run time): read as "no longer triggered" only after --self-check ran
 SELF_CHECK_RULES = ("grader-cannot-fail", "model-not-pinned")

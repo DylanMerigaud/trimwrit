@@ -160,7 +160,8 @@ class BankError(ValueError):
 
 RULES = ("bar-moved", "grader-cannot-fail", "label-by-judged-model", "no-holdout",
          "corpus-too-small", "bespoke-runner", "corpus-changed-since-release",
-         "model-not-pinned", "cost-not-recorded", "no-repeat", "corpus-untyped")
+         "model-not-pinned", "cost-not-recorded", "no-repeat", "corpus-untyped",
+         "no-model-answer")
 # the rules a run.py WAIVE may name (dated, 90 days); every other rule holds in every bank
 WAIVABLE_IN_BANK = ("corpus-too-small", "no-holdout")
 EXIT_REFUSED = 65
