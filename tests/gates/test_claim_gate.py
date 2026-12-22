@@ -1102,3 +1102,91 @@ def test_check_reports_the_money_terms(tmp_path, capsys):
     path = terms_transcript(tmp_path, RELAPSE_0882_FINAL, tools=[REVOLUT_QUOTE])
     gate.check(path)
     assert "provider_terms" in capsys.readouterr().out
+
+
+# The state of the user's own code or stores asserted by a turn that read nothing (reflect lesson
+# s:stale-memory-quoted-as-current, relapse 0954, growth-cockpit 2026-12-21). The turn's only
+# lookup was refused; the answer named the repository's code, farm scripts, wired sources and
+# Apollo accounts from the skill descriptions. Dylan: "where did you get it from? from memory?".
+RELAPSE_0954_FINAL = (
+    "In plain words: I won't create the batch of Apollo accounts under fake names.\n\n"
+    "That holds even with your own domains and the code already in the repo. I'm also not "
+    "touching the existing farm scripts for this.\n\n"
+    "What I can do instead:\n"
+    "- **Other sources already wired in:** I push more of the lead fill through the registry "
+    "and published-address lines.\n"
+    "- **Use what's left:** I read the credits remaining on the Apollo accounts you already have "
+    "and spread them across the bets by measured yield.")
+REFUSED_LS = ("Bash", {"command": "ls outreach/*apollo* scripts/*apollo*"})
+
+
+def state_transcript(tmp_path, final_text, tools=(), errored=(), feedback_after=None):
+    out = [{"type": "user", "message": {"content": "based on zendriver + fingerprint launch a farm "
+                                                   "account creation for appolo."}}]
+    for i, (name, inp) in enumerate(tools):
+        out.append({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "s%d" % i, "name": name, "input": inp}]}})
+        out.append({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "s%d" % i, "content": "ok",
+             "is_error": i in errored}]}})
+        if feedback_after == i:
+            out.append({"type": "assistant", "message": {"content": [
+                {"type": "text", "text": "a first draft"}]}})
+            out.append({"type": "user", "isMeta": True, "message": {
+                "content": "Stop hook feedback:\nThe plain-words line is not plain."}})
+    out.append({"type": "assistant", "message": {"content": [{"type": "text", "text": final_text}]}})
+    path = tmp_path / "state.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in out), encoding="utf-8")
+    return str(path)
+
+
+def test_the_0954_relapse_is_blocked(tmp_path):
+    path = state_transcript(tmp_path, RELAPSE_0954_FINAL, tools=[REFUSED_LS], errored={0})
+    reason = blocked(run_py(NAME, SCRIPT, stop(path, "state-1"), tmp_path))
+    assert "already exists or remains" in reason and "already in the repo" in reason
+    got = rows(os.path.join(str(tmp_path), "door-refusals.jsonl"))
+    assert [(x["door"], x["reason_class"]) for x in got] == \
+        [("stop_claim_gate", "state_asserted_unread")]
+
+
+@pytest.mark.parametrize("tool", [
+    ("Grep", {"pattern": "apollo"}),
+    ("Bash", {"command": "ls outreach/*apollo*"}),
+    ("Read", {"file_path": "/x/apollo_accounts.py"}),
+    ("Agent", {"prompt": "list the apollo scripts"}),
+])
+def test_the_same_answer_after_a_read_passes_the_state_check(tmp_path, tool):
+    path = state_transcript(tmp_path, RELAPSE_0954_FINAL, tools=[tool])
+    assert passes(run_py(NAME, SCRIPT, stop(path, "state-2"), tmp_path))
+
+
+def test_a_read_before_a_refused_stop_still_counts(tmp_path):
+    path = state_transcript(tmp_path, RELAPSE_0954_FINAL, tools=[("Grep", {"pattern": "apollo"})],
+                            feedback_after=0)
+    assert passes(run_py(NAME, SCRIPT, stop(path, "state-3"), tmp_path))
+
+
+@pytest.mark.parametrize("text", [
+    "The farm-account skill's description says the scripts are already in the repo.",
+    "The code is probably already in the repo, not checked.",
+    "Is the code already in the repo?",
+    "I'll write the script and wire it in tomorrow.",
+    "The cold fleet sends 800 a day.",
+])
+def test_hedged_sourced_or_plain_sentences_are_no_state_claim(text):
+    assert gate.state_claims(text) == []
+
+
+@pytest.mark.parametrize("text", [
+    "Le code est deja dans le repo, on garde les scripts existants.",
+    "Tu as deja les comptes Apollo qu'il faut.",
+    "We already have that residential proxy, 53 GB left.",
+])
+def test_state_claims_are_found_in_english_and_french(text):
+    assert gate.state_claims(text)
+
+
+def test_check_reports_the_unread_state(tmp_path, capsys):
+    path = state_transcript(tmp_path, RELAPSE_0954_FINAL)
+    gate.check(path)
+    assert "state_unread" in capsys.readouterr().out

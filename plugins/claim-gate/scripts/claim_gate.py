@@ -392,12 +392,13 @@ def read_rows(transcript_path):
     return rows
 
 
-def turn_calls(rows):
+def turn_calls(rows, skip_meta=False):
     """The tool calls of the last turn (after the last typed user message) whose result is not an
-    error: a list of (tool name, command or input text)."""
+    error: a list of (tool name, command or input text). With `skip_meta`, a hook's feedback row
+    (`isMeta`, a refused stop) does not open a turn: the reads before the refusal still count."""
     start = 0
     for i, r in enumerate(rows):
-        if _is_typed_user(r):
+        if _is_typed_user(r) and not (skip_meta and r.get("isMeta")):
             start = i + 1
     uses, errors, answered = {}, set(), set()
     for r in rows[start:]:
@@ -802,6 +803,66 @@ TERMS_REASON = ("This answer states money terms (\"{}\") for {} and this turn re
                 "in that sentence that it is not verified. (claim-gate)")
 
 
+# The state of the user's own code or stores asserted by a turn that read nothing: the doubt check
+# above fires only once the user doubts, after the harm. Relapse 0954 (2026-12-21, growth-cockpit):
+# a turn whose only lookup was refused told Dylan "the code already in the repo", "the existing
+# farm scripts", "other sources already wired in" and "the Apollo accounts you already have",
+# every name taken from the skill descriptions of the preamble, and he answered "where did you get
+# it from? from memory?". A sentence that says what already exists or remains in his repository,
+# store or accounts passes when the turn read something (a Bash, Read, Grep, MCP read, a subagent),
+# when it hedges, or when it says it comes from the descriptions or is not checked.
+STATE_RE = re.compile(
+    r"\balready\s+(?:in|on)\s+(?:the|your|our|this|his|my)\s+(?:repo(?:sitory)?|codebase|code"
+    r"|store|ledger|database|db)\b"
+    r"|\b(?:code|scripts?|tooling|module|door|row|pipeline|lines?)\s+(?:is\s+|are\s+)?already\s+"
+    r"(?:in\s+(?:the\s+)?(?:repo|codebase)|wired|built|written|there|exists?)\b"
+    r"|\balready\s+wired\s+(?:in|up|into)\b"
+    r"|\b(?:the|your|our)\s+existing\s+(?:[\w-]+\s+){0,2}?(?:scripts?|code|accounts?|rows?|doors?"
+    r"|pipeline|tooling|farm)\b"
+    r"|\b(?:you|we)\s+already\s+have\b"
+    r"|\b(?:credits?|quota|accounts?)\s+(?:remaining|left)\s+on\b|\bremaining\s+(?:credits?|quota)\b"
+    r"|\bd[ée]j[àa]\s+dans\s+(?:le|ton|notre|son|mon)\s+(?:repo|code|store|ledger)\b"
+    r"|\b(?:scripts?|code|ligne|lignes|porte|row)\s+(?:est\s+|sont\s+)?d[ée]j[àa]\s+"
+    r"(?:branch[ée]e?s?|c[âa]bl[ée]e?s?|en\s+place|[ée]crite?s?|l[àa])\b"
+    r"|\b(?:tu\s+as|t['\u2019]as|on\s+a|nous\s+avons)\s+d[ée]j[àa]\s+(?:les?|des|tes|nos|un|une)\s+"
+    r"(?:scripts?|comptes?|code|lignes?|cr[ée]dits?)\b"
+    r"|\bles\s+(?:scripts?|comptes?)\s+existants?\b", re.I)
+STATE_PROVENANCE_RE = re.compile(
+    r"\b(?:descriptions?|preamble|pr[ée]ambule|skill\s+(?:list|listing)|from\s+the\s+skills?)\b", re.I)
+
+
+def state_claims(final_text):
+    """The sentences of the final text asserting what already exists or remains in the user's
+    repository, stores or accounts, with no hedge and no provenance (quoted lines, quoted spans and
+    code removed; a question is none)."""
+    text = QUOTE_SPAN_RE.sub(" ", CODE_RE.sub(" ", QUOTE_LINE_RE.sub(" ", final_text or "")))
+    out = []
+    for sent in SENTENCE_SPLIT.split(text):
+        s = sent.strip()
+        if not s or s.endswith("?") or s.startswith(("{", "[")):
+            continue
+        if STATE_RE.search(s) and not (TERMS_HEDGE_RE.search(s) or UNCHECKED_RE.search(s)
+                                       or STATE_PROVENANCE_RE.search(s)):
+            out.append(" ".join(s.split())[:160])
+    return out
+
+
+def state_claims_unread(calls, final_text):
+    """The state claims of the final text when the turn read nothing at all, else []."""
+    names = {n for n, _ in calls}
+    if names & (VERIFY_TOOLS | ANY_PROOF_TOOLS) or any(n.startswith("mcp__") for n in names):
+        return []
+    return state_claims(final_text)
+
+
+STATE_REASON = ("This answer says what already exists or remains in the user's own code, stores "
+                "or accounts (\"{}\") and this turn read nothing: a script, a line, an account or a "
+                "credit named from the skill descriptions or from memory is the failure this gate "
+                "refuses. Read it now (Grep, Glob, Read or a Bash of the store) and answer from what "
+                "the output says, or say in that sentence that it comes from the descriptions and is "
+                "not checked. (claim-gate)")
+
+
 def claims_without_receipt(text, cfg=None):
     """The door ledger's replay: would this text still claim something (receipts unknown)."""
     return bool(claims_in(text, cfg))
@@ -932,6 +993,15 @@ def on_stop():
         names = ", ".join(unread)
         print(trace.stop_block(TERMS_REASON.format(sent, names, names), payload, final))
         return 0
+    states = state_claims_unread(turn_calls(rows, skip_meta=True), final)
+    if states:
+        key = "state: " + states[0][:60]
+        if not trace.chain_should_block(HOOK, payload, key):
+            print(trace.cap_message(HOOK, key))
+            return 0
+        trace.witness("stop_claim_gate", "Stop", "state_asserted_unread", payload)
+        print(trace.stop_block(STATE_REASON.format(states[0]), payload, final))
+        return 0
     claims = claims_in(final, cfg)
     if not claims:
         trace.chain_clear(HOOK, payload)
@@ -965,6 +1035,10 @@ def check(path):
     terms = provider_terms_unread(rows, final)
     if terms:
         print(json.dumps({"provider_terms": terms}, ensure_ascii=False))
+        return 0
+    states = state_claims_unread(turn_calls(rows, skip_meta=True), final)
+    if states:
+        print(json.dumps({"state_unread": states}, ensure_ascii=False))
         return 0
     missing = judge_turn(final, turn_calls(rows), cfg)
     print(json.dumps(missing, ensure_ascii=False) if missing else "no unproven claim")
