@@ -1,5 +1,13 @@
 # Changelog
 
+## trimwrit 0.16.10, 2026-12-23
+
+- **A pinned model answered by its carried minor version is the pinned model.** A repository whose
+  launch door carries a minor version (it asks for claude-opus-5-5 and launches claude-opus-5-6)
+  fills `bank.CARRIED`; `model-not-pinned` then takes the carried id for MODEL. Without it every
+  bank with one fresh case was refused on its first run and passed on the second, from the cache
+  of the refused one. Another model is still refused, and usage still records the id that answered.
+
 ## promise-gate 0.7.1, 2026-12-23
 
 - **A stall word inside a pasted text arms nothing.** A prompt that was one paste

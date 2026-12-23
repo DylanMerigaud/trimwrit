@@ -501,8 +501,10 @@ def _default_score(metric):
 
 
 def _model_match(m, model):
-    """True when the noted id `m` is `model` (or a variant of it: model-..., model[...])."""
-    return m == model or m.startswith(model + "-") or m.startswith(model + "[")
+    """True when the noted id `m` is `model`, or the id bank.CARRIED launches for it (or a
+    variant of either: model-..., model[...])."""
+    return any(m == want or m.startswith((want + "-", want + "["))
+               for want in {model, _bank.CARRIED.get(model, model)})
 
 
 def _passed(bar, scores, n, gates):

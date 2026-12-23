@@ -145,6 +145,9 @@ SLICES = {"types": "by_type", "instances": "by_instance"}
 SLICE_KEYS = ("types", "by_type", "instances", "by_instance")
 # what bank_sha leaves out: the outputs of a run and caches, never its inputs
 NOT_INPUTS = (RELEASE, RUNS, "__pycache__", ".pytest_cache")
+# {pinned id: id launched for it}, filled by the repository that wraps the kit when its launch door
+# carries a minor version: a MODEL answered by its carried id was reached (model-not-pinned)
+CARRIED = {}
 
 
 class BudgetCut(Exception):

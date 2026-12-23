@@ -252,6 +252,20 @@ def test_an_answer_that_raises_is_a_wrong_row_not_an_abort(tmp_path):
     assert "ValueError: no answer" in bad["error"]
 
 
+def test_a_pin_answered_by_its_carried_minor_is_reached_and_no_other_model_is(tmp_path, monkeypatch):
+    """second-read-evals, 2026-12-22: the launch door carried claude-opus-5-5 to claude-opus-5-6,
+    and every bank with a fresh case was refused model-not-pinned on its first run."""
+    body = NOTE.replace('"model": model', '"model": "claude-sonnet-5-6"') + "\n" + PARITY
+    d = make_bank(tmp_path, model="claude-sonnet-5-5", effort="medium", body=body)
+    code, _, _, refusals = run(d, "--no-probe")
+    assert code == 65 and [r["rule"] for r in refusals] == ["model-not-pinned"]
+    monkeypatch.setitem(bank.CARRIED, "claude-sonnet-5-5", "claude-sonnet-5-6")
+    assert run(d, "--no-probe")[0] == 0
+    monkeypatch.setitem(bank.CARRIED, "claude-sonnet-5-5", "claude-sonnet-5-7")
+    code, _, _, refusals = run(d, "--no-probe")
+    assert code == 65 and [r["rule"] for r in refusals] == ["model-not-pinned"]
+
+
 def test_a_run_whose_credential_was_spent_is_refused_and_keeps_the_release(tmp_path):
     """reply-classify-evals, 2026-12-19: 140 of 264 cases errored in a quota window and the run
     wrote passed false over a passing release, unreleasing the producer. Such a run is not a
