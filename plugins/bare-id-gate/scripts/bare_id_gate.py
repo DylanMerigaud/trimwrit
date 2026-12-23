@@ -342,12 +342,19 @@ def plain_lines(text):
     the lines that follow it up to a blank line), fences left out. A list, a heading or a table
     glued under a finished line is another block (2026-11-22: a 15 word line above the bullets
     of a plan was read as 163 words); under a line that is empty or ends with a colon it is what
-    that line says, and is read with it."""
+    that line says, and is read with it. A marker alone on its line, then blank lines, heads the
+    paragraph under them (2026-12-21: "In plain words:", a blank line, the sentence, read as empty
+    three times running); a heading, a list, a table or another marker there is not its line."""
     t = FENCE.sub(_blank, text or "")
     out = []
     for m in MARKER.finditer(t):
         body = [m.group(1)]
-        for line in t[m.end():].split("\n")[1:]:
+        rest = t[m.end():].split("\n")[1:]
+        if not m.group(1).strip(" \t*_:"):
+            k = next((i for i, line in enumerate(rest) if line.strip()), None)
+            if k and not NEW_BLOCK.match(rest[k]):
+                rest = rest[k:]
+        for line in rest:
             if not line.strip() or MARKER.match(line):
                 break
             said = " ".join(body).strip(" \t*_")

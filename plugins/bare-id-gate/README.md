@@ -197,3 +197,8 @@ the test and compared, proven on the baseline answers and the re-answers, and re
 way the native runner reads it. Where a regex on the raw message cannot follow the hook (a fence,
 a quote, a block quote, a JSON result, a parenthesis with no word before it, a list of ids in one
 parenthesis), the test pins the gap.
+
+0.9.1: two sessions of 2026-12-21 wrote the marker alone on its line, a blank line, then the plain
+sentence, and were refused "it is empty" three passes running. A marker that says nothing itself
+now heads the paragraph under it, read under every rule of the line; a heading, a list, a table or
+another marker there still leaves it empty.

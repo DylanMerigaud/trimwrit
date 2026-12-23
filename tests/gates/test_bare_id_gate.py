@@ -408,6 +408,43 @@ def test_a_plain_line_in_jargon_is_refused(line, why):
     assert miss and why in miss, miss
 
 
+HEAD_ALONE = ("In plain words:\n\nThe daily check that decides which sending mailboxes may open "
+              "new cold threads kept running out of time. It now takes about 13 minutes and you "
+              "have nothing to do.")
+
+
+def test_a_marker_alone_on_its_line_heads_the_paragraph_under_it():
+    """2026-12-21, two sessions (f2007019, 1134fa82): the marker stood alone on its line, a blank
+    line, then the plain sentence. The line was read as empty, refused "it is empty" three times
+    running with the sentence in plain sight, and the answer was shown at the three pass bound.
+    The paragraph under a marker that says nothing itself is its line, held to every rule."""
+    assert gate.plain_lines(HEAD_ALONE) == [HEAD_ALONE.split("\n\n")[1]]
+    assert gate.plain_words_miss(REPLAYS[3]["final_message"] + "\n\n" + HEAD_ALONE, BARE) is None
+    assert gate.plain_words_miss(HEAD_ALONE + "\n\n" + REPLAYS[3]["final_message"], BARE) is None
+    bold = HEAD_ALONE.replace("In plain words:", "**En clair :**")
+    assert gate.plain_words_miss(bold + "\n\n" + REPLAYS[3]["final_message"], BARE) is None
+
+
+@pytest.mark.parametrize("under,why", [
+    ("the CDN Worker no longer runs on parked domains.", "an acronym (CDN)"),
+    (" ".join(["mot"] * 45), "45 words, over 40"),
+    ("## What I did\n\nla suite du message.", "it is empty"),
+    ("- un point\n- un autre", "it is empty"),
+    ("| a | b |\n|---|---|", "it is empty"),
+    ("En clair :", "it is empty"),
+    ("", "it is empty"),
+])
+def test_the_paragraph_under_a_lone_marker_is_held_to_the_same_rules(under, why):
+    text = REPLAYS[3]["final_message"] + "\n\nIn plain words:\n\n" + under
+    miss = gate.plain_words_miss(text, BARE)
+    assert miss and why in miss, miss
+
+
+def test_a_marker_that_says_something_never_takes_the_next_paragraph():
+    text = "En clair : " + " ".join(["mot"] * 30) + ".\n\n" + " ".join(["suite"] * 30) + "."
+    assert gate.plain_lines(text) == [" ".join(["mot"] * 30) + "."]
+
+
 def test_a_short_message_or_a_json_result_needs_no_plain_line():
     assert gate.plain_words_miss("Fait, rien en vol. Le fix est sur main (b6bef2fd).") is None
     assert gate.plain_words_miss(json.dumps({"result": REPLAYS[0]["final_message"]})) is None

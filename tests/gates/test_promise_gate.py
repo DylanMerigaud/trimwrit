@@ -789,6 +789,21 @@ def test_a_quoted_or_named_stall_word_is_no_stall(text):
     assert gate.stall_in(text) is None
 
 
+PASTE = ('<pasted_content id="0340">\nThis applies to this chat. The story stalled twice and the '
+         'site is still down in chapter two; never fail silently.\n</pasted_content>')
+
+
+def test_a_stall_word_inside_a_paste_is_no_stall_he_noticed():
+    """2026-12-22, session e024dc4a: a prompt that was one pasted text armed the stall check on a
+    word of the paste, and the answer was refused three passes running with nothing stalled and
+    nothing to watch, then shown at the three pass bound. A paste is quoted material."""
+    assert gate.stall_in(PASTE) is None
+    assert gate.stall_in(PASTE + "\nread this and tell me what it asks") is None
+    assert gate.stall_in('<pasted_content id="1">\nit stalled, and the block never closes') is None
+    assert gate.stall_in(PASTE + "\npourquoi ca avance pas?")
+    assert gate.stall_in("pourquoi ca avance pas?\n" + PASTE)
+
+
 @pytest.mark.parametrize("text", ["we need an auto fix here", "an auto-fix by default",
                                   "auto - fix it", "pourquoi ca avance pas? `x.py` tourne"])
 def test_the_unquoted_ask_still_arms(text):

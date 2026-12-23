@@ -1,5 +1,22 @@
 # Changelog
 
+## promise-gate 0.7.1, 2026-12-23
+
+- **A stall word inside a pasted text arms nothing.** A prompt that was one paste
+  (`<pasted_content>`) armed the stall check on a word of the paste on 2026-12-22: the answer was
+  refused three passes running with nothing stalled and no watcher to leave, then shown at the
+  three pass bound. A paste is read as quoted material, like a fenced block or a blockquote; a
+  stall he types beside the paste still arms.
+
+## bare-id-gate 0.9.1, 2026-12-23
+
+- **A marker alone on its line heads the paragraph under it.** "In plain words:", a blank line,
+  then the plain sentence was read as an empty line and refused "it is empty" three passes
+  running in two sessions of 2026-12-21, the sentence in plain sight; both answers were shown at
+  the three pass bound. The paragraph under a marker that says nothing itself is now its line,
+  held to every rule (length, acronyms, ids, the machine's own words); a heading, a list, a
+  table or another marker there still leaves it empty.
+
 ## choice-gate 0.5.0, 2026-12-21
 
 - **A pick that falls short of "all our features" is refused.** When the user asked for a pick

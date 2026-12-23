@@ -272,7 +272,10 @@ def _settings(cfg):
 # What the user quotes is no stall he noticed: a pasted handoff that reads "the user noticed a
 # stall", a script named `scripts/autofix.py`, a blockquote of an older message (2026-11-14: a
 # handoff prompt quoting both armed the stall of the session it started).
-QUOTED = [re.compile(r"^[ \t]*```.*?(?:^[ \t]*```|\Z)", re.M | re.S),   # fenced code
+# A text the user pasted is quoted too (2026-12-22: a prompt that was one paste armed the stall on
+# a word of the paste; the answer was refused three passes with nothing stalled).
+QUOTED = [re.compile(r"<pasted_content\b[^>]*>.*?(?:</pasted_content>|\Z)", re.S | re.I),
+          re.compile(r"^[ \t]*```.*?(?:^[ \t]*```|\Z)", re.M | re.S),   # fenced code
           re.compile(r"`[^`\n]*`"),                                     # backticked span
           re.compile(r'"[^"\n]*"'),                                     # straight double quotes
           re.compile("\u201c[^\u201d\n]*\u201d"),                    # curly double quotes
