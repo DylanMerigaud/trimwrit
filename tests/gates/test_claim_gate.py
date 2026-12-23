@@ -1190,3 +1190,73 @@ def test_check_reports_the_unread_state(tmp_path, capsys):
     path = state_transcript(tmp_path, RELAPSE_0954_FINAL)
     gate.check(path)
     assert "state_unread" in capsys.readouterr().out
+
+
+# Relapse of r:loop:stop_claim_gate:claim_without_receipt (2026-12-21/22, growth-cockpit session
+# 206be0be, refused 5 times): another gate refused the stop first, and its feedback row opened a
+# "new turn", so the test output read just before it was "from an earlier turn".
+FEEDBACK = {"type": "user", "isMeta": True, "hookFeedback": {"event": "Stop", "text_at": 20},
+            "message": {"content": "Stop hook feedback:\nThe plain-words line is not plain."}}
+PEER = {"type": "user", "isMeta": True, "origin": {"kind": "peer"}, "turnOrigin": {"kind": "peer"},
+        "message": {"content": "Another Claude session sent a message:\nstatus?"}}
+PIN_PASSED = "The pin I added to the pre-commit check's own tests passed, 1 of 1, in 28 s."
+
+
+def after_row(tmp_path, final_text, row, cmd, user="ship it", errored=False):
+    out = [{"type": "user", "message": {"content": user}},
+           {"type": "assistant", "message": {"content": [
+               {"type": "tool_use", "id": "r0", "name": "Bash", "input": {"command": cmd}}]}},
+           {"type": "user", "message": {"content": [
+               {"type": "tool_result", "tool_use_id": "r0", "content": "1 passed",
+                "is_error": errored}]}},
+           {"type": "assistant", "message": {"content": [{"type": "text", "text": "a draft"}]}}]
+    out += [row] if row else []
+    out.append({"type": "assistant", "message": {"content": [{"type": "text", "text": final_text}]}})
+    path = tmp_path / "after.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in out), encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.parametrize("cmd", ["tail -3 $S/tasks/bqfsdgl80.output", "python3 -m pytest -q tests"])
+def test_a_receipt_before_another_gates_refusal_still_counts(tmp_path, cmd):
+    path = after_row(tmp_path, PIN_PASSED, FEEDBACK, cmd)
+    assert passes(run_py(NAME, SCRIPT, stop(path, "fb-1", active=True), tmp_path))
+
+
+def test_a_refusal_is_no_receipt_and_another_sessions_message_opens_a_turn(tmp_path):
+    path = after_row(tmp_path, PIN_PASSED, FEEDBACK, "git status")
+    blocked(run_py(NAME, SCRIPT, stop(path, "fb-2", active=True), tmp_path))
+    path = after_row(tmp_path, PIN_PASSED, PEER, "python3 -m pytest -q tests")
+    assert "run it again now" in blocked(run_py(NAME, SCRIPT, stop(path, "fb-3"), tmp_path))
+
+
+def test_a_refused_stop_does_not_erase_the_users_doubt(tmp_path):
+    path = after_row(tmp_path, "Yes, it costs 20 a month.", FEEDBACK, "x", user="t'es sur?",
+                     errored=True)
+    assert "doubts a statement" in blocked(
+        run_py(NAME, SCRIPT, stop(path, "fb-4", active=True), tmp_path))
+
+
+@pytest.mark.parametrize("text,ok", [
+    ("I checked again just now and every command of mine is still refused.", True),
+    ("J'ai verifie a l'instant : la commande est toujours refusee.", True),
+    ("I checked the page and it shows the new price.", False),
+    ("I checked again and the refused command works.", False),
+])
+def test_a_refused_call_proves_only_that_calls_are_refused(tmp_path, text, ok):
+    path = after_row(tmp_path, text, None, "echo ok", errored=True)
+    r = run_py(NAME, SCRIPT, stop(path, "err-1"), tmp_path)
+    if ok:
+        assert passes(r)
+    else:
+        blocked(r)
+
+
+def test_a_refused_state_with_no_call_at_all_is_still_blocked():
+    assert gate.judge_turn("I checked again and every command is still refused.", [], CFG)
+
+
+def test_which_tests_passed_is_not_a_claim_that_they_did():
+    assert gate.claims_in("The regular runs also remember which tests passed.", CFG) == {}
+    assert gate.claims_in("Le cache retient quels tests passent.", CFG) == {}
+    assert "tests" in gate.claims_in("I know which file broke and all tests passed.", CFG)

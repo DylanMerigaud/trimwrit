@@ -6,7 +6,7 @@ result in the same turn that proves it.
 
 The Stop hook (`claim_gate.py`) reads the last 1500 characters of the final message, English and
 French, for a first person or status claim ("I pushed", "merged to main", "j'ai envoye", "tests
-pass", "I verified"). It then looks at the tool calls after the last typed user message: a claim
+pass", "I verified"). It then looks at the tool calls after the last typed user message (the feedback of a refused stop opens no turn): a claim
 needs a call of its kind whose result is not an error (push: `git push`, `gh pr merge`, or a read
 of the remote such as `git branch -r --contains SHA` or `git log origin/main` for "is on main"; sent: a
 send command or tool; deployed: vercel, a deploy command, launchctl; tests: pytest, vitest, go

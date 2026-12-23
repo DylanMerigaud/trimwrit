@@ -1,5 +1,16 @@
 # Changelog
 
+## claim-gate 0.9.1, 2026-12-23
+
+- **A refused stop opens no turn.** When another gate refused the answer first, its feedback was
+  read as a new user message: the test run made just before it became "an earlier turn", and the
+  corrected answer was refused for a missing receipt. The turn now starts at the last message a
+  person or another session sent. The user's doubt ("are you sure?") survives a refused stop too.
+- **A refused call is the receipt of "every command is still refused"**, and of nothing else.
+- **"Which tests passed" is no claim that they did.**
+- Replay of the 1,156 final messages of 300 transcripts: 14 of 26 refusals go, none is added. The
+  session behind this fix (refused 5 times) keeps one refusal, a count quoted from an earlier turn.
+
 ## trimwrit 0.16.10, 2026-12-23
 
 - **A pinned model answered by its carried minor version is the pinned model.** A repository whose

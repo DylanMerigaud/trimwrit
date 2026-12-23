@@ -14,11 +14,13 @@ person or status claim of a gesture done, English and French:
     deployed  "deployed", "j'ai deploye"
     tests     "tests pass", "all green", "N passed", "les tests passent", "tests verts"
     verified  "I verified", "j'ai verifie", "confirmed", "verifie"
-against the tool calls of the SAME TURN (everything after the last typed user message): a claim
+against the tool calls of the SAME TURN (everything after the last typed user message; the feedback
+of a refused stop, this gate's or another's, opens no turn): a claim
 needs a tool call of its kind whose result is not an error (push: git push, gh pr merge, or a read
 of the remote such as git branch -r --contains or git log origin/main; sent:
 a send command or a send tool; deployed: vercel, deploy, launchctl; tests: pytest, vitest, go
-test; verified: any Bash, Read, Grep, Glob or MCP read). A subagent or a workflow that ran in the
+test; verified: any Bash, Read, Grep, Glob or MCP read, and a refused one when the claim is that
+calls are refused). A subagent or a workflow that ran in the
 turn counts for every kind but `limit`: its report is the receipt. A limit asserted ("not possible",
 "this is the floor", "on ne peut pas faire mieux") needs a command matching `limit_proof` in the
 turn (the recorded proof), never a subagent's report; an attempt report ("in three tries", "so
@@ -79,9 +81,10 @@ CLAIM_SRC = {
         r"|\b(?:is|are)\s+(?:now\s+)?deployed\b|\b(?:est|sont)\s+(?:bien\s+)?d[ée]ploy[ée]s?\b"
         r"|^\W*deployed\b"),
     "tests": (
-        r"\btests?\s+(?:all\s+)?(?:pass(?:ed|es|ing)?|are\s+green|green)\b"
+        # "remembers which tests passed" names a set of tests, it does not say they passed
+        r"(?<!\bwhich\s)\btests?\s+(?:all\s+)?(?:pass(?:ed|es|ing)?|are\s+green|green)\b"
         r"|\ball\s+tests\s+green\b|\b\d+\s+(?:tests?\s+)?passed\b|\bsuite\s+(?:is\s+)?green\b"
-        r"|\btests?\s+(?:verts?|passent|ok)\b|\b(?:suite|tests?)\s+au\s+vert\b"),
+        r"|(?<!\bquels\s)\btests?\s+(?:verts?|passent|ok)\b|\b(?:suite|tests?)\s+au\s+vert\b"),
     "verified": (
         SUBJ + r"(?:verified|checked|confirmed|v[ée]rifi[ée]|constat[ée])"
         r"|\b(?:is|are|was)\s+(?:now\s+)?(?:verified|confirmed)\b|\b(?:est|sont)\s+(?:bien\s+)?v[ée]rifi[ée]s?\b"
@@ -363,9 +366,19 @@ def _text_of(content):
     return ""
 
 
+def _is_stop_feedback(row):
+    """A harness row that opens no turn: the feedback of a refused stop, or a reminder. Another
+    session's message or notice is a harness row too, but it carries its origin and opens one (the
+    same reading as gatekit.transcript._starts_turn)."""
+    return bool(row.get("isMeta") and (row.get("hookFeedback") or not (
+        row.get("origin") or row.get("turnOrigin"))))
+
+
 def _is_typed_user(row):
-    """A real user message: not a tool result, not a hook or system injection."""
-    if row.get("type") != "user" or row.get("isSidechain"):
+    """A real user message: not a tool result, not a hook or system injection. A refused stop's
+    feedback is none: read as one, it hid the test run made just before another gate refused the
+    answer, and the user's doubt with it (session 206be0be, 2026-12-22)."""
+    if row.get("type") != "user" or row.get("isSidechain") or _is_stop_feedback(row):
         return False
     content = (row.get("message") or {}).get("content")
     if isinstance(content, list):
@@ -392,10 +405,10 @@ def read_rows(transcript_path):
     return rows
 
 
-def turn_calls(rows, skip_meta=False):
+def turn_calls(rows, skip_meta=False, failed=False):
     """The tool calls of the last turn (after the last typed user message) whose result is not an
-    error: a list of (tool name, command or input text). With `skip_meta`, a hook's feedback row
-    (`isMeta`, a refused stop) does not open a turn: the reads before the refusal still count."""
+    error (`failed`: those whose result is one): a list of (tool name, command or input text). A
+    refused stop's feedback opens no turn; with `skip_meta`, no harness row (`isMeta`) does."""
     start = 0
     for i, r in enumerate(rows):
         if _is_typed_user(r) and not (skip_meta and r.get("isMeta")):
@@ -419,7 +432,7 @@ def turn_calls(rows, skip_meta=False):
                 answered.add(x.get("tool_use_id"))
                 if x.get("is_error"):
                     errors.add(x.get("tool_use_id"))
-    return [v for k, v in uses.items() if k in answered and k not in errors]
+    return [v for k, v in uses.items() if k in answered and (k in errors) == failed]
 
 
 def _cleaned(text):
@@ -491,8 +504,15 @@ def claims_in(final_text, cfg=None):
     return found
 
 
-def unproven(claims, calls, cfg=None):
-    """The claims no tool call of the turn proves."""
+# "I checked again and every command is still refused": the refused call is itself the receipt.
+REFUSED_STATE_RE = re.compile(
+    r"\b(?:is|are|still|est|sont|toujours|encore)\s+(?:still\s+|toujours\s+|encore\s+)?"
+    r"(?:refused|blocked|denied|failing|refus[ée]e?s?|bloqu[ée]e?s?)\b", re.I)
+
+
+def unproven(claims, calls, cfg=None, failed=()):
+    """The claims no tool call of the turn proves. `failed` are the turn's calls that ended in an
+    error: they prove one thing, a `verified` claim that calls are refused."""
     _claims, receipts, _void = patterns(_settings(cfg))
     names = {n for n, _ in calls}
     delegated = bool(names & ANY_PROOF_TOOLS)
@@ -502,6 +522,8 @@ def unproven(claims, calls, cfg=None):
             continue
         if kind == "verified":
             ok = bool(names & VERIFY_TOOLS) or any(n.startswith("mcp__") for n in names)
+            if not ok and REFUSED_STATE_RE.search(sentence):
+                ok = any(n in VERIFY_TOOLS or n.startswith("mcp__") for n, _ in failed)
         else:
             ok = any(receipts[kind].search(n + " " + t) for n, t in calls
                      if kind != "limit" or n == "Bash")  # a Read or a Grep of the script runs nothing
@@ -868,9 +890,9 @@ def claims_without_receipt(text, cfg=None):
     return bool(claims_in(text, cfg))
 
 
-def judge_turn(final_text, calls, cfg=None):
+def judge_turn(final_text, calls, cfg=None, failed=()):
     cfg = _settings(cfg)
-    return unproven(claims_in(final_text, cfg), calls, cfg)
+    return unproven(claims_in(final_text, cfg), calls, cfg, failed)
 
 
 # What each kind accepts as a receipt, said in the refusal so the next attempt passes.
@@ -1006,7 +1028,7 @@ def on_stop():
     if not claims:
         trace.chain_clear(HOOK, payload)
         return 0
-    missing = unproven(claims, calls, cfg)
+    missing = unproven(claims, calls, cfg, turn_calls(rows, failed=True))
     if not missing:
         trace.chain_clear(HOOK, payload)
         return 0
@@ -1040,7 +1062,7 @@ def check(path):
     if states:
         print(json.dumps({"state_unread": states}, ensure_ascii=False))
         return 0
-    missing = judge_turn(final, turn_calls(rows), cfg)
+    missing = judge_turn(final, turn_calls(rows), cfg, turn_calls(rows, failed=True))
     print(json.dumps(missing, ensure_ascii=False) if missing else "no unproven claim")
     return 0
 
