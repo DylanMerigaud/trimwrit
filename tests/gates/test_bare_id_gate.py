@@ -850,3 +850,63 @@ def test_non_bloquant_is_not_a_report_of_something_blocked():
                   "**Non bloquant, puis bloqué** : les portes."):
         miss = gate.plain_words_miss(body + label, BARE)
         assert miss and miss.startswith("the message reports something blocked"), label
+
+
+# ---- open item named by a label (0.10.0, 2026-12-26) ---------------------------------------
+# Lesson s:explained-in-jargon-not-plain-words past 0.9.1: the plain line was good and the one
+# item left open was "le correctif sur le choix du compte", which drew "jc pas c quoi le correctif
+# du choix du compte" (2026-12-24). The reply is replayed verbatim.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "open_item_replays.json"),
+          encoding="utf-8") as _fh:
+    OPEN_ITEM = json.load(_fh)[0]["final_message"]
+OPEN_SENTENCE = "le correctif sur le choix du compte, que tu as interrompu hier."
+
+
+def test_the_open_item_relapse_passed_every_other_check_and_is_refused():
+    assert gate.bare_ids(OPEN_ITEM, BARE) == []
+    assert gate.plain_words_miss(OPEN_ITEM, USER_EXTRA) is None
+    assert gate.vague_labels(OPEN_ITEM, BARE) == []
+    assert gate.unexplained_items(OPEN_ITEM) == ["le correctif sur le choix du compte"]
+
+
+def test_the_open_item_relapse_blocks_through_the_hook(tmp_path):
+    path = make_transcript(tmp_path, OPEN_ITEM)
+    reason = blocked(run_py(NAME, SCRIPT, stop(path, "item-1"), tmp_path))
+    assert "le correctif sur le choix du compte" in reason
+    assert "(bare-id-gate, open item)" in reason
+    refusals = rows(os.path.join(str(tmp_path), "door-refusals.jsonl"))
+    assert [x["reason_class"] for x in refusals] == ["open_item_label_only"]
+
+
+def test_an_open_item_that_says_what_it_does_passes():
+    assert OPEN_SENTENCE in OPEN_ITEM
+    said = OPEN_ITEM.replace(OPEN_SENTENCE, "le correctif sur le choix du compte, qui fait "
+                             "dépenser en premier le compte dont la semaine va expirer.")
+    assert gate.unexplained_items(said) == []
+    elsewhere = OPEN_ITEM + ("\n\n**Choix du compte** : les tâches automatiques dépensent "
+                             "toujours le même, et le quota de l'autre expire.")
+    assert gate.unexplained_items(elsewhere) == []
+
+
+@pytest.mark.parametrize("line, label", [
+    ("The account-choice fix is still not merged.", "The account-choice fix"),
+    ("La refonte du calendrier est en attente.", "La refonte du calendrier"),
+])
+def test_an_open_item_is_read_in_both_languages(line, label):
+    assert gate.unexplained_items(line + "\n\n" + FILLER) == [label]
+
+
+@pytest.mark.parametrize("line", [
+    "Le correctif du calendrier est fusionné et en ligne.",
+    "Pour le processeur, le vrai gain reste la réparation des tests.",
+    "La réparation des tests tourne ; si on reste sous 60 %, je m'arrête.",
+    "The calendar fix is not merged, so guests still see the old date.",
+    "Le fichier des invités reste en attente.",
+])
+def test_a_done_explained_or_other_item_passes(line):
+    assert gate.unexplained_items(line + "\n\n" + FILLER) == []
+
+
+def test_a_short_reply_is_not_read_for_open_items_and_the_prime_names_them():
+    assert gate.unexplained_items("La refonte du calendrier est en attente.") == []
+    assert "never named by a label alone" in gate.prime_text()

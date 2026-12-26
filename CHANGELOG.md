@@ -1,5 +1,14 @@
 # Changelog
 
+## bare-id-gate 0.10.0, 2026-12-26
+
+- **A repair left open is never named by its label alone.** A closing message with a good plain
+  line ended on "Une seule chose reste hors ligne : le correctif sur le choix du compte" and drew
+  "jc pas c quoi le correctif du choix du compte" (2026-12-24): the checks read the plain line, the
+  ids and the nouns with no owner, never the item left open. Stop now refuses it unless its
+  paragraph says the effect or another block speaks of it; the prime asks for it before the
+  answer is written. Replayed on 917 distinct final messages: that one refused, no other.
+
 ## claim-gate 0.9.1, 2026-12-23
 
 - **A refused stop opens no turn.** When another gate refused the answer first, its feedback was

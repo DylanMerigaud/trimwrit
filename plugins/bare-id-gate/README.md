@@ -202,3 +202,9 @@ parenthesis), the test pins the gap.
 sentence, and were refused "it is empty" three passes running. A marker that says nothing itself
 now heads the paragraph under it, read under every rule of the line; a heading, a list, a table or
 another marker there still leaves it empty.
+
+0.10.0: a closing message with a good plain line ended on "Une seule chose reste hors ligne : le
+correctif sur le choix du compte" and drew "jc pas c quoi le correctif du choix du compte". A repair
+or a change left open is now refused when neither its paragraph nor another block says what it does
+(`open_item_label_only`), and the prime asks for it. Replayed on 917 distinct final messages: that
+one refused, no other. The reply is in `tests/gates/open_item_replays.json`.

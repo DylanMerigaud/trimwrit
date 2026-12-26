@@ -641,6 +641,77 @@ def vague_reason(found):
             "50 sends per mailbox\", \"the table of guests planned for the dinner\"). "
             "(bare-id-gate, vague label)".format(shown))
 
+
+# ---- open item named by a label ------------------------------------------------------------
+# 2026-12-24, lesson s:explained-in-jargon-not-plain-words past 0.9.1: a closing message with a
+# good plain line ("oui, tout est fait") ended on "Une seule chose reste hors ligne : le correctif
+# sur le choix du compte, que tu as interrompu hier. Il est garde en fichier, ni fusionne ni
+# repris." and drew "jc pas c quoi le correctif du choix du compte". Every check read the plain
+# line, the ids or a noun with no owner; this noun had one ("du compte") and still said nothing.
+# A repair or a change left open is something the user may have to decide on, so the message says
+# what it does: a clause of effect in its paragraph, or another block that speaks of it.
+# Measured on 917 distinct final messages of sessions he types in: this one refused, alone.
+_FR_WORK = r"(?:correctif|r\u00e9paration|patch|modification|changement|chantier|refonte|garde-fou)"
+_EN_WORK = r"(?:fix|patch|repair|change|rework|refactor)"
+WORK_LABEL = re.compile(
+    r"(?<![\w-])(?:(?:(?:le|la|ce|cette|mon|ma|notre|un|une)\s+|l['\u2019])" + _FR_WORK
+    + r"\s+(?:sur|de|du|des|d['\u2019]|pour (?:le|la|les|l['\u2019]))(?P<fr>"
+    r"(?:\s*(?!(?:est|sont|reste|restent|n|a|ont|attend|attendent)(?![\w-]))[\w'\u2019-]+){1,6})"
+    r"|(?:the|this|that|my|our)\s+(?P<en>(?:[\w-]+\s+){1,3}?)" + _EN_WORK + r"(?![\w-]))", re.I)
+LEFT_OPEN = re.compile(
+    r"(?<![\w-])(?:chose reste|reste(?:nt)? (?:hors|en|\u00e0|ouverte?s?)|hors ligne|en attente"
+    r"|en suspens|(?:pas|ni|non) (?:encore )?(?:fusionn\w*|repris\w*|livr\w*|d\u00e9ploy\w*"
+    r"|en ligne|en service|fini\w*)|\u00e0 (?:finir|reprendre|fusionner)|mis\w* de c\u00f4t\u00e9"
+    r"|pending|parked|unmerged|not (?:yet )?(?:merged|live|deployed|landed|finished)"
+    r"|(?:still|left|remains) (?:open|undone|offline)|set aside)(?![\w-])", re.I)
+SAYS_EFFECT = re.compile(
+    r"(?<![\w-])(?:qui|afin|pour (?:que|ne|\w+(?:er|ir|re))|parce que|car|sinon|sans (?:lui|elle)"
+    r"|emp\u00eache\w*|\u00e9vite\w*|permet\w*|c['\u2019]est[- ]\u00e0[- ]dire"
+    r"|which|so|because|otherwise|without (?:it|them)|to \w+|lets?|stops?|prevents?|makes?|means?"
+    r")(?![\w-])", re.I)
+BLOCK_BREAK = re.compile(r"\n[ \t]*\n|\n(?=[ \t]*(?:[-*+]|\d{1,2}[.)])[ \t])")
+
+
+def _stems(label):
+    return {w.lower() for w in re.findall(r"[^\W\d_]{4,}", label or "")}
+
+
+def unexplained_items(text):
+    """The labels of the repairs or changes a message leaves open and never explains, in reading
+    order. Pure. Read in one sentence: the label and the words that leave it open. It is explained
+    when its paragraph holds a clause of effect ("qui ...", "pour envoyer", "so that") or another
+    block of the message speaks of what the label names. Under MIN_WORDS words a reply answers
+    the question just asked and is not read."""
+    if not text or text.lstrip().startswith(("{", "[")) or word_count(text) < MIN_WORDS:
+        return []
+    blocks = BLOCK_BREAK.split(prose(text))
+    out = []
+    for i, block in enumerate(blocks):
+        if SAYS_EFFECT.search(block):
+            continue
+        for sentence in re.split(r"(?<=[.!?])\s+", block):
+            m = WORK_LABEL.search(sentence)
+            if not m or not LEFT_OPEN.search(sentence):
+                continue
+            stems = _stems(m.group("fr") or m.group("en"))
+            if any(stems & _stems(b) for j, b in enumerate(blocks) if j != i):
+                continue
+            label = " ".join(m.group(0).split())
+            if label not in out:
+                out.append(label)
+    return out
+
+
+def items_reason(found):
+    return ("The final message leaves something open and names it only by a label ({}). You know "
+            "what that repair or change does because you worked on it; the user may have last "
+            "heard of it days ago and has to ask \"what is it?\". Say in the same paragraph what "
+            "goes wrong without it, what it changes for him, and what happens to it now: \"the "
+            "repair that makes background tasks spend first the account whose week is about to "
+            "expire; until it is in, that quota is lost\". If it can be finished now, finish it. "
+            "(bare-id-gate, open item)".format("; ".join("\"{}\"".format(x) for x in found[:3])))
+
+
 # 2026-11-25, the same lesson after 0.2.1: five sessions, 31 plain-words refusals over 29 turns.
 # The refusal text works (28 of those turns hold one such refusal, the next answer passes); what
 # leaked was the FIRST answer of each turn, since nothing the producer reads just before it
@@ -691,6 +762,8 @@ def prime_text(cfg=None):
             "consulting firms), and none of these words for the machine's parts, in any language: "
             "{}. If a heading or a bold label of the reply says something is or was blocked "
             "(bloque, bloquait, blocked), the line says what, why, and whether it still is. "
+            "A repair or a change the reply leaves open is never named by a label alone (\"the "
+            "account choice fix\"): say what it does for the user and what happens without it. "
             "(bare-id-gate)".format(MIN_WORDS, PLAIN_TARGET_WORDS, PLAIN_MAX_WORDS, house))
 
 
@@ -718,7 +791,8 @@ def on_stop():
     found = bare_ids(final, cfg)
     miss = plain_words_miss(final, cfg)
     vague = vague_labels(final, cfg)
-    if not found and not miss and not vague:
+    items = unexplained_items(final)
+    if not found and not miss and not vague and not items:
         trace.chain_clear(HOOK, payload)
         return 0
     details, reasons = [], []
@@ -731,6 +805,9 @@ def on_stop():
     if vague:
         details.append("vague label: " + ", ".join(w for w, _ in vague[:4]))
         reasons.append(vague_reason(vague))
+    if items:
+        details.append("open item: " + ", ".join(items[:3]))
+        reasons.append(items_reason(items))
     detail = "; ".join(details)
     if not trace.chain_should_block(HOOK, payload, detail):
         print(trace.cap_message(HOOK, detail))
@@ -741,6 +818,8 @@ def on_stop():
         trace.witness("bare_id_gate", "Stop", "jargon_not_plain_words", payload)
     if vague:
         trace.witness("bare_id_gate", "Stop", "vague_label_no_owner", payload)
+    if items:
+        trace.witness("bare_id_gate", "Stop", "open_item_label_only", payload)
     print(trace.stop_block(" ".join(reasons), payload, final))
     return 0
 
@@ -760,6 +839,9 @@ def main():
         vague = vague_labels(final, None)
         print("bare-id-gate vague label: " + ("would refuse on {}".format(
             ", ".join(w for w, _ in vague)) if vague else "silent"))
+        items = unexplained_items(final)
+        print("bare-id-gate open item: " + ("would refuse on {}".format(", ".join(items))
+                                            if items else "silent"))
         return 0
     return trace.run(HOOK, "Stop", on_stop, TIMEOUT_S)
 
